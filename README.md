@@ -9,6 +9,9 @@ VoxLocal merges the two older apps into one: **VoicePaste 2.0** (speech to text)
 [FaZeBuns/voicepaste](https://github.com/FaZeBuns/voicepaste) and
 [FaZeBuns/voicelocal](https://github.com/FaZeBuns/voicelocal).
 
+Download the latest Windows build from the
+[Releases](https://github.com/FaZeBuns/voxlocal/releases) page.
+
 ## What it does
 
 **Talk to your AI (from VoicePaste 2.0)**
@@ -158,8 +161,8 @@ iPhone:
 Everything runs on your PC and your local network. Speech is transcribed locally with
 Whisper and spoken locally with Kokoro. No audio or text is sent to a cloud service.
 Settings, logs and history stay in `%APPDATA%\VoxLocal`. The phone link uses a random
-local key and is only reachable on your local network. Both HTTP servers listen on
-`127.0.0.1` only.
+local key and only works on your local network. The agent bridge and the speech API
+listen on `127.0.0.1` only.
 
 ## Legacy versions
 

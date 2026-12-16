@@ -17,6 +17,8 @@ settings.json
 last_ai_app.json
 history.json
 history.tmp
+replies.json
+replies.tmp
 screenshots/
 
 # Editor and agent state

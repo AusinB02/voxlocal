@@ -16,6 +16,20 @@ def _single_instance() -> bool:
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
+def _show_running_instance() -> bool:
+    """Ask the open VoxLocal to show its window (it may be hidden in the tray)."""
+    try:
+        import urllib.request
+
+        request = urllib.request.Request(
+            "http://127.0.0.1:8767/show", data=b"{}", method="POST"
+        )
+        with urllib.request.urlopen(request, timeout=1.5) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
 def main() -> int:
     from voxlocal.config import LOG_PATH, ensure_app_dir
 
@@ -30,9 +44,14 @@ def main() -> int:
     )
 
     if not _single_instance():
-        ctypes.windll.user32.MessageBoxW(
-            None, "VoxLocal is already open.", "VoxLocal", 0x40
-        )
+        if not _show_running_instance():
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "VoxLocal is already open. Click its icon in the system tray at the "
+                "bottom right to open the window.",
+                "VoxLocal",
+                0x40,
+            )
         return 0
 
     from voxlocal.ui import VoxLocalApp

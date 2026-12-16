@@ -15,6 +15,7 @@ import customtkinter as ctk
 import numpy as np
 
 from .bridge import start_servers
+from .close_dialog import CloseDialog
 from .config import (
     HISTORY_LIMIT,
     MODELS_DIR,
@@ -49,6 +50,7 @@ from .overlay import RecordingOverlay, _blend, _round_rect
 from .recorder import Recorder, Recording, read_wav
 from .remote import PhoneRemote, new_token
 from .status_pill import StatusPill
+from .tray import TrayIcon
 from .tts import TTSService
 from .windowinfo import (
     AppWindow,
@@ -306,12 +308,14 @@ class VoxLocalApp(ctk.CTk):
             self.settings, MODELS_DIR, save_settings=save_settings
         )
         self.tts.start()
-        self._servers = start_servers(self.tts)
+        self.events: queue.Queue = queue.Queue()
+        self._servers = start_servers(
+            self.tts, on_show=lambda: self.events.put(("tray_open", None))
+        )
         self.pill: StatusPill | None = None
         self._voice_sig = ""
         self._voices_shown = 0
         self._tts_syncing = False
-        self.events: queue.Queue = queue.Queue()
         self.mode = "idle"
         self._target: AppWindow | None = None
         self._target_at_start: AppWindow | None = None
@@ -325,6 +329,8 @@ class VoxLocalApp(ctk.CTk):
         self._engine_state = ""
         self._hotkey: HotkeyListener | None = None
         self._closing = False
+        self._hidden_to_tray = False
+        self._close_dialog: CloseDialog | None = None
         self._screen_context: ScreenContext | None = None
         self.dock: MicDock | None = None
         self._phone: PhoneRemote | None = None
@@ -338,6 +344,12 @@ class VoxLocalApp(ctk.CTk):
         self._build_ui()
         self._init_overlay()
         self.talk.set_mode("idle")
+        self.tray = TrayIcon(
+            asset_path("voxlocal.ico"),
+            on_open=lambda: self.events.put(("tray_open", None)),
+            on_quit=lambda: self.events.put(("tray_quit", None)),
+        )
+        self.tray.start()
         self.after(180, self._poll_tts)
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1477,6 +1489,10 @@ class VoxLocalApp(ctk.CTk):
                     self._phone_audio(str(payload))
                 elif kind == "done":
                     self._finish(payload)
+                elif kind == "tray_open":
+                    self._restore_from_window()
+                elif kind == "tray_quit":
+                    self._quit_app()
                 elif kind == "notice":
                     if self.mode == "working":
                         self.overlay.show_notice(str(payload))
@@ -2594,6 +2610,64 @@ class VoxLocalApp(ctk.CTk):
         logger.error("UI callback failed", exc_info=(exc, value, tb))
 
     def _on_close(self) -> None:
+        """The X button and Alt+F4 ask first: close fully or go to the tray."""
+        if self._closing:
+            return
+        self._show_close_dialog()
+
+    def _show_close_dialog(self) -> None:
+        if self._closing:
+            return
+        if self._hidden_to_tray:
+            self._restore_from_window()
+        if self._close_dialog is not None:
+            try:
+                self._close_dialog.lift()
+                self._close_dialog.focus_force()
+            except Exception:
+                pass
+            return
+        self._close_dialog = CloseDialog(
+            self,
+            on_close=self._close_fully,
+            on_taskbar=self._hide_to_tray,
+            on_cancel=self._dialog_closed,
+        )
+
+    def _dialog_closed(self) -> None:
+        self._close_dialog = None
+
+    def _close_fully(self) -> None:
+        self._close_dialog = None
+        self._quit_app()
+
+    def _hide_to_tray(self) -> None:
+        self._close_dialog = None
+        if self._closing:
+            return
+        self._hidden_to_tray = True
+        try:
+            self.withdraw()
+        except Exception:
+            logger.exception("Could not hide the window")
+            return
+        logger.info("Minimized to the system tray")
+
+    def _restore_from_window(self) -> None:
+        if self._closing:
+            return
+        self._hidden_to_tray = False
+        try:
+            self.deiconify()
+            self.state("normal")
+            self.lift()
+            self.focus_force()
+        except Exception:
+            logger.exception("Could not restore the window")
+            return
+        logger.info("Restored from the system tray")
+
+    def _quit_app(self) -> None:
         if self._closing:
             return
         self._closing = True
@@ -2602,6 +2676,12 @@ class VoxLocalApp(ctk.CTk):
             save_settings(self.settings)
         except OSError:
             pass
+        if self._close_dialog is not None:
+            dialog, self._close_dialog = self._close_dialog, None
+            try:
+                dialog.force_close()
+            except Exception:
+                pass
         try:
             self.recorder.cancel()
         except Exception:
@@ -2641,6 +2721,16 @@ class VoxLocalApp(ctk.CTk):
                 self.dock.destroy()
             except Exception:
                 pass
+        for server in getattr(self, "_servers", []):
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+        try:
+            self.tray.stop()
+        except Exception:
+            pass
         self.destroy()
 
 

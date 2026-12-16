@@ -9,6 +9,7 @@ Agent bridge:
   POST /stop      -> {}
   POST /settings  -> {"voice"?, "speed"?, "volume"?, "overlay_scale"?, "overlay_show"?}
   POST /clear     -> {}
+  POST /show      -> bring the main window back from the tray
 
 Speech API:
   GET  /health            -> {"ok": true, "providers": [...], "voices": [...]}
@@ -168,6 +169,15 @@ class _BridgeHandler(_BaseHandler):
             tts.clear_history()
             self._send_json(200, {"ok": True})
 
+        elif path == "/show":
+            on_show = getattr(self.server, "on_show", None)
+            if on_show is not None:
+                try:
+                    on_show()
+                except Exception:
+                    logger.exception("Show handler failed")
+            self._send_json(200, {"ok": True})
+
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -209,7 +219,7 @@ class _SynthHandler(_BaseHandler):
         self._send(200, wav, "audio/wav")
 
 
-def start_servers(tts: TTSService) -> list[ThreadingHTTPServer]:
+def start_servers(tts: TTSService, on_show=None) -> list[ThreadingHTTPServer]:
     """Start the agent bridge and the speech API in background threads."""
     servers: list[ThreadingHTTPServer] = []
     for name, handler, port in (
@@ -222,6 +232,7 @@ def start_servers(tts: TTSService) -> list[ThreadingHTTPServer]:
             logger.error("Could not start the %s on port %s: %s", name, port, exc)
             continue
         server.tts = tts  # type: ignore[attr-defined]
+        server.on_show = on_show  # type: ignore[attr-defined]
         thread = threading.Thread(
             target=server.serve_forever,
             kwargs={"poll_interval": 0.2},

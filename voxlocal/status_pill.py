@@ -11,6 +11,7 @@ from .overlay import ACCENT, BORDER, CARD, REC, TEXT, TRANSPARENT, _round_rect
 MINT = "#3DDC97"
 AMBER = "#FFB020"
 SOFT_ACCENT = "#9D85FF"
+DONE_BG = "#15251E"
 
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
@@ -58,7 +59,9 @@ class StatusPill:
         self._job: str | None = None
         self._drag: dict | None = None
         self._scale = 1.0
+        self._rows: list[dict] = []
         self.width = self.BASE_WIDTH
+        self.row_height = self.BASE_HEIGHT
         self.height = self.BASE_HEIGHT
         self._pos = (max(-1, int(x)), max(-1, int(y)))
 
@@ -139,7 +142,8 @@ class StatusPill:
     def _apply_scale(self) -> None:
         self._scale = self.scale
         self.width = max(150, int(round(self.BASE_WIDTH * self.scale)))
-        self.height = max(30, int(round(self.BASE_HEIGHT * self.scale)))
+        self.row_height = max(30, int(round(self.BASE_HEIGHT * self.scale)))
+        self.height = self.row_height * max(1, len(self._rows))
         self.font.configure(size=max(8, int(round(10 * self.scale))))
         self.canvas.configure(width=self.width, height=self.height)
         self._place()
@@ -180,13 +184,24 @@ class StatusPill:
             pass
 
     # ------------------------------------------------------------------- state
-    def update(self, text: str, mode: str) -> None:
-        changed = text != self.text or mode != self.mode
+    def update(self, text: str, mode: str, rows: list[dict] | None = None) -> None:
+        """Set the single state, or a list of rows: {"text", "done"}.
+
+        Rows stack downward, one per working AI. A done row flashes green and
+        then retracts when the caller removes it.
+        """
+        new_rows = [
+            {"text": str(row.get("text", "")), "done": bool(row.get("done"))}
+            for row in (rows or [])
+        ]
+        changed = text != self.text or mode != self.mode or new_rows != self._rows
         self.text = text
         self.mode = mode
         if changed:
+            self._rows = new_rows
+            self._apply_scale()
             self._redraw()
-            if self.mode in ("starting", "working", "speaking"):
+            if self._should_animate():
                 self._start_animation()
             else:
                 self._stop_animation()
@@ -194,8 +209,8 @@ class StatusPill:
             self.show()
 
     # -------------------------------------------------------------------- draw
-    def _display_text(self) -> str:
-        text = " ".join(str(self.text).split())
+    def _display_text(self, text: str | None = None) -> str:
+        text = " ".join(str(self.text if text is None else text).split())
         max_chars = max(8, int((self.width - 44 * self._scale) / (6.6 * self._scale)))
         if len(text) > max_chars:
             text = text[: max_chars - 1].rstrip() + "..."
@@ -206,18 +221,57 @@ class StatusPill:
         c.delete("all")
         s = self._scale
         w, h = self.width, self.height
-        color = COLORS.get(self.mode, ACCENT)
+        rows = self._rows
+        radius = max(6, int(round(16 * s)))
+        single_done = len(rows) == 1 and rows[0]["done"]
         _round_rect(
             c,
             0.5,
             0.5,
             w - 0.5,
             h - 0.5,
-            max(6, int(round(16 * s))),
-            fill=CARD,
-            outline=BORDER,
+            radius,
+            fill=DONE_BG if single_done else CARD,
+            outline=MINT if single_done else BORDER,
             width=1,
         )
+        if rows:
+            row_h = self.row_height
+            pad = max(8, int(round(14 * s)))
+            for index, row in enumerate(rows):
+                top = index * row_h
+                cy = top + row_h / 2
+                if index > 0:
+                    c.create_line(pad, top, w - pad, top, fill=BORDER)
+                if row["done"]:
+                    if len(rows) > 1:
+                        inset = max(2, int(round(4 * s)))
+                        _round_rect(
+                            c,
+                            inset,
+                            top + inset,
+                            w - inset,
+                            top + row_h - inset,
+                            max(4, int(round(10 * s))),
+                            fill=DONE_BG,
+                            outline="",
+                            width=0,
+                        )
+                    self._draw_done_icon(c, int(round(21 * s)), cy, s)
+                    color = MINT
+                else:
+                    self._draw_work_icon(c, int(round(21 * s)), cy, s, ACCENT)
+                    color = TEXT
+                c.create_text(
+                    int(round(40 * s)),
+                    cy,
+                    anchor="w",
+                    text=self._display_text(row["text"]),
+                    fill=color,
+                    font=self.font,
+                )
+            return
+        color = COLORS.get(self.mode, ACCENT)
         cx = int(round(21 * s))
         cy = h / 2
         if self.mode == "ready":
@@ -242,27 +296,7 @@ class StatusPill:
             c.create_line(cx - r * 0.6, cy - r * 0.6, cx + r * 0.6, cy + r * 0.6, fill=color, width=max(1, int(round(1.6 * s))))
             c.create_line(cx + r * 0.6, cy - r * 0.6, cx - r * 0.6, cy + r * 0.6, fill=color, width=max(1, int(round(1.6 * s))))
         else:
-            r = 7 * s
-            start = (self._pulse * 360.0) % 360.0
-            c.create_oval(
-                cx - r * 0.42,
-                cy - r * 0.42,
-                cx + r * 0.42,
-                cy + r * 0.42,
-                fill=color,
-                outline="",
-            )
-            c.create_arc(
-                cx - r,
-                cy - r,
-                cx + r,
-                cy + r,
-                start=start,
-                extent=110,
-                style=tk.ARC,
-                outline=color,
-                width=max(1, int(round(2 * s))),
-            )
+            self._draw_work_icon(c, cx, cy, s, color)
         c.create_text(
             int(round(40 * s)),
             cy,
@@ -272,9 +306,53 @@ class StatusPill:
             font=self.font,
         )
 
+    def _draw_work_icon(self, c, cx: float, cy: float, s: float, color: str) -> None:
+        r = 7 * s
+        start = (self._pulse * 360.0) % 360.0
+        c.create_oval(
+            cx - r * 0.42,
+            cy - r * 0.42,
+            cx + r * 0.42,
+            cy + r * 0.42,
+            fill=color,
+            outline="",
+        )
+        c.create_arc(
+            cx - r,
+            cy - r,
+            cx + r,
+            cy + r,
+            start=start,
+            extent=110,
+            style=tk.ARC,
+            outline=color,
+            width=max(1, int(round(2 * s))),
+        )
+
+    def _draw_done_icon(self, c, cx: float, cy: float, s: float) -> None:
+        r = 7 * s
+        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=MINT, outline="")
+        c.create_line(
+            cx - r * 0.45,
+            cy + r * 0.02,
+            cx - r * 0.1,
+            cy + r * 0.36,
+            cx + r * 0.5,
+            cy - r * 0.34,
+            fill=CARD,
+            width=max(2, int(round(1.8 * s))),
+            capstyle=tk.ROUND,
+            joinstyle=tk.ROUND,
+        )
+
     # --------------------------------------------------------------- animation
+    def _should_animate(self) -> bool:
+        if self._rows:
+            return any(not row["done"] for row in self._rows)
+        return self.mode in ("starting", "working", "speaking")
+
     def _start_animation(self) -> None:
-        if self._job is None and self._shown:
+        if self._job is None and self._shown and self._should_animate():
             self._animate()
 
     def _stop_animation(self) -> None:
@@ -287,7 +365,7 @@ class StatusPill:
 
     def _animate(self) -> None:
         self._job = None
-        if not self._shown or self.mode not in ("starting", "working", "speaking"):
+        if not self._shown or not self._should_animate():
             return
         self._pulse = (self._pulse + 0.14) % 1.0
         self._redraw()

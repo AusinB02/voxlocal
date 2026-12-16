@@ -25,7 +25,9 @@ Download the latest Windows build from the
 **Hear your AI answer (from Local Voice)**
 - 54 Kokoro voices in 8 languages, with voice, speed and volume controls.
 - Always-on-top overlay pill with a spinner and label: it shows when an agent works, when
-  the voice speaks, and "Voice ready" when idle. It opens at the top center of the main
+  the voice speaks, and "Voice ready" when idle. When several AI apps work at once, the
+  pill shows one row for each app and grows downward. When an app finishes, its row
+  flashes green for a second, then retracts. It opens at the top center of the main
   screen. Drag it anywhere; change its size from 0.5x to 2.0x or hide it.
 - Wide desktop window with three columns for talk and clips, AI voice and phone, and
   options and hotkeys. If the pill or the mic button is ever off screen, click
@@ -35,7 +37,9 @@ Download the latest Windows build from the
   clock) and keeps VoxLocal running, so hotkeys, the phone remote, agents and the
   overlay still work. Click the VoxLocal tray icon to open the window again. Right-click
   it for **Open VoxLocal** and **Quit VoxLocal**. Starting VoxLocal.exe again also opens
-  the hidden window.
+  the hidden window. Turn on **Open in the taskbar** in Options to open VoxLocal hidden
+  in the system tray each time the app starts. Turn it off to show the full window at
+  launch again.
 - Two lists in the left column. **My recent clips** keeps your last 10 clips, and **AI
   replies** under it keeps the last 10 things your AI said out loud. Every row in both
   lists has a **▶** button that reads it aloud in the current AI voice (voice, speed and
@@ -114,9 +118,10 @@ If `--app` is missing, `speak.cmd` uses the `VOICE_APP` environment variable, th
 its parent processes (Freebuff, Antigravity, Cursor, Windsurf, Claude, Codex, Copilot, Kiro,
 Zed, Warp, Trae, Cline, Gemini, VS Code), then uses `AI`. Give `--app` to be sure.
 
-Each app name has its own working state and label. With two apps working, the pill shows
-the newest one and `+1`. When one app sends `--final` or `ready`, only that app is cleared.
-`ready` without `app` clears all apps.
+Each app name has its own working state and label. With several apps working, the pill
+shows one row for each app, stacked downward. When one app sends `--final` or `ready`,
+only that app is cleared: its row flashes green for a second, then retracts. `ready`
+without `app` clears all apps.
 
 ## Agent bridge HTTP API (127.0.0.1:8767)
 

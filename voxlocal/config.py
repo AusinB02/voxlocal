@@ -79,6 +79,7 @@ class Settings:
     auto_detect: bool = True
     keep_clipboard: bool = True
     show_dock: bool = True
+    start_in_tray: bool = False
     add_context: bool = True
     auto_start_shot: bool = False
     talk_modifiers: int = DEFAULT_TALK_MODIFIERS

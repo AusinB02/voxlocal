@@ -78,6 +78,7 @@ ACCENT = "#7C5CFF"
 ACCENT_HOVER = "#8F73FF"
 REC = "#FF4D6D"
 GREEN = "#3DDC97"
+PILL_DONE_SECONDS = 1.1
 AMBER = "#FFB020"
 
 
@@ -318,6 +319,8 @@ class VoxLocalApp(ctk.CTk):
             self.tts, on_show=lambda: self.events.put(("tray_open", None))
         )
         self.pill: StatusPill | None = None
+        self._pill_done: dict[str, float] = {}
+        self._pill_worker_text: dict[str, str] = {}
         self._voice_sig = ""
         self._voices_shown = 0
         self._tts_syncing = False
@@ -371,6 +374,11 @@ class VoxLocalApp(ctk.CTk):
         self.after(250, self._refresh_target_display)
         if self.settings.phone_remote:
             self.after(420, self._restore_phone_remote)
+        if self.settings.start_in_tray:
+            # Open in the system tray: no main window until the user asks.
+            self._hidden_to_tray = True
+            self.withdraw()
+            logger.info("Started in the system tray")
 
     # ------------------------------------------------------------------ window
     def _apply_window(self) -> None:
@@ -868,6 +876,7 @@ class VoxLocalApp(ctk.CTk):
         self.var_context = tk.BooleanVar(value=self.settings.add_context)
         self.var_auto_shot = tk.BooleanVar(value=self.settings.auto_start_shot)
         self.var_phone = tk.BooleanVar(value=self.settings.phone_remote)
+        self.var_start_tray = tk.BooleanVar(value=self.settings.start_in_tray)
 
         self._toggle_row(
             "Auto-send message",
@@ -934,6 +943,14 @@ class VoxLocalApp(ctk.CTk):
             command=self._center_floating,
         )
         self.center_button.pack(side="right", padx=(8, 0))
+        ctk.CTkFrame(self.options, height=1, fg_color=BORDER).pack(
+            fill="x", padx=16
+        )
+        self.start_tray_switch = self._toggle_row(
+            "Open in the taskbar",
+            "Each time VoxLocal opens, hide in the system tray",
+            self.var_start_tray,
+        )
         ctk.CTkFrame(self.options, height=1, fg_color=BORDER).pack(
             fill="x", padx=16
         )
@@ -2173,6 +2190,7 @@ class VoxLocalApp(ctk.CTk):
         self.settings.auto_detect = bool(self.var_auto_detect.get())
         self.settings.keep_clipboard = bool(self.var_keep.get())
         self.settings.show_dock = bool(self.var_dock.get())
+        self.settings.start_in_tray = bool(self.var_start_tray.get())
         self.settings.add_context = bool(self.var_context.get())
         self.settings.auto_start_shot = bool(self.var_auto_shot.get())
         if self.dock is not None:
@@ -2713,6 +2731,34 @@ class VoxLocalApp(ctk.CTk):
                 anchor="w",
             ).pack(fill="x", padx=4, pady=1)
 
+    def _pill_reset_workers(self) -> None:
+        self._pill_done.clear()
+        self._pill_worker_text.clear()
+
+    def _pill_rows(self, snap: dict) -> list[dict]:
+        """One row per working AI; a short green row when one finishes."""
+        now = time.monotonic()
+        current: dict[str, str] = {}
+        for worker in snap.get("workers") or []:
+            app_name = str(worker.get("app", "")).strip() or "Agent"
+            label = str(worker.get("label", "")).strip()
+            current[app_name] = (
+                f"{app_name}: {label}" if label else f"{app_name} is working"
+            )
+        for app_name in self._pill_worker_text:
+            if app_name not in current and app_name not in self._pill_done:
+                self._pill_done[app_name] = now + PILL_DONE_SECONDS
+        for app_name in list(self._pill_done):
+            if app_name in current or self._pill_done[app_name] <= now:
+                del self._pill_done[app_name]
+        self._pill_worker_text = current
+        rows = [{"text": text, "done": False} for text in current.values()]
+        rows.extend(
+            {"text": f"{app_name}: Done", "done": True}
+            for app_name in self._pill_done
+        )
+        return rows
+
     def _poll_tts(self) -> None:
         if self._closing:
             return
@@ -2836,22 +2882,26 @@ class VoxLocalApp(ctk.CTk):
 
         if self.pill is not None:
             if state == "error":
-                text, mode = "Voice engine error", "error"
+                self._pill_reset_workers()
+                self.pill.update("Voice engine error", "error")
             elif state != "ready":
-                text, mode = (
+                self._pill_reset_workers()
+                self.pill.update(
                     snap["engine_detail"] or "Starting speech engine...",
                     "starting",
                 )
-            elif snap["working"]:
-                text, mode = (
-                    snap["work_label"] or "Agent is working...",
-                    "working",
-                )
-            elif snap["now_playing"] is not None:
-                text, mode = "Speaking...", "speaking"
             else:
-                text, mode = "Voice ready", "ready"
-            self.pill.update(text, mode)
+                rows = self._pill_rows(snap)
+                if snap["working"]:
+                    text, mode = (
+                        snap["work_label"] or "Agent is working...",
+                        "working",
+                    )
+                elif snap["now_playing"] is not None:
+                    text, mode = "Speaking...", "speaking"
+                else:
+                    text, mode = "Voice ready", "ready"
+                self.pill.update(text, mode, rows=rows)
 
         self.after(180, self._poll_tts)
 

@@ -179,12 +179,4 @@ class CloseDialog(ctk.CTkToplevel):
 
     def force_close(self) -> None:
         """Remove the dialog without running a callback (during app quit)."""
-        self._done = True
-        try:
-            self.grab_release()
-        except Exception:
-            pass
-        try:
-            self.destroy()
-        except Exception:
-            pass
+        self._finish(None)

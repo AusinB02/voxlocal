@@ -330,6 +330,7 @@ class VoxLocalApp(ctk.CTk):
         self._hotkey: HotkeyListener | None = None
         self._closing = False
         self._hidden_to_tray = False
+        self._was_maximized = False
         self._close_dialog: CloseDialog | None = None
         self._screen_context: ScreenContext | None = None
         self.dock: MicDock | None = None
@@ -347,7 +348,6 @@ class VoxLocalApp(ctk.CTk):
         self.tray = TrayIcon(
             asset_path("voxlocal.ico"),
             on_open=lambda: self.events.put(("tray_open", None)),
-            on_quit=lambda: self.events.put(("tray_quit", None)),
         )
         self.tray.start()
         self.after(180, self._poll_tts)
@@ -1491,8 +1491,6 @@ class VoxLocalApp(ctk.CTk):
                     self._finish(payload)
                 elif kind == "tray_open":
                     self._restore_from_window()
-                elif kind == "tray_quit":
-                    self._quit_app()
                 elif kind == "notice":
                     if self.mode == "working":
                         self.overlay.show_notice(str(payload))
@@ -2647,6 +2645,7 @@ class VoxLocalApp(ctk.CTk):
             return
         self._hidden_to_tray = True
         try:
+            self._was_maximized = self.state() == "zoomed"
             self.withdraw()
         except Exception:
             logger.exception("Could not hide the window")
@@ -2659,9 +2658,17 @@ class VoxLocalApp(ctk.CTk):
         self._hidden_to_tray = False
         try:
             self.deiconify()
-            self.state("normal")
+            if self._was_maximized:
+                self._was_maximized = False
+                self.state("zoomed")
+            elif self.state() == "iconic":
+                self.state("normal")
             self.lift()
-            self.focus_force()
+            if self._close_dialog is not None:
+                self._close_dialog.lift()
+                self._close_dialog.focus_force()
+            else:
+                self.focus_force()
         except Exception:
             logger.exception("Could not restore the window")
             return

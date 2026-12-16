@@ -30,8 +30,8 @@ VoxLocal merges the two older apps into one: **VoicePaste 2.0** (speech to text)
 - Close pop-up: the X button and Alt+F4 ask first. **Close app** quits fully. **Go to
   taskbar** hides the window in the system tray (the icons at the bottom right near the
   clock) and keeps VoxLocal running, so hotkeys, the phone remote, agents and the
-  overlay still work. Click the VoxLocal tray icon to open the window again; right-click
-  it for Open and Quit. Starting VoxLocal.exe again also opens the hidden window.
+  overlay still work. Click the VoxLocal tray icon to open the window again.
+  Starting VoxLocal.exe again also opens the hidden window.
 - Message feed with what the agents said and its state.
 - Multi-app bridge: Freebuff, Antigravity and other tools each keep their own working
   state and label. A final reply says which tool finished.

@@ -1,0 +1,9 @@
+Package: com.fazebuns.voicepaste
+Name: VoicePaste
+Version: 1.1
+Architecture: iphoneos-arm64
+Description: Native iPhone remote for VoicePaste 2.0
+Maintainer: VoicePaste contributors
+Author: VoicePaste contributors
+Section: Utilities
+Depends: firmware (>= 16.5)

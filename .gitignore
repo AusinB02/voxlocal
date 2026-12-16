@@ -1,0 +1,35 @@
+# Local environment
+.venv/
+__pycache__/
+*.py[cod]
+
+# Build output
+build/
+build_stage/
+dist/
+dist_stage/
+*.spec
+
+# Local app data, models and logs
+models/
+*.log
+settings.json
+last_ai_app.json
+history.json
+history.tmp
+screenshots/
+
+# Editor and agent state
+.freebuff/
+.vscode/
+.idea/
+.DS_Store
+
+# Local recordings and pairing images
+*.wav
+*.caf
+voicepaste-pair*.png
+
+# Secrets
+.env
+.env.*

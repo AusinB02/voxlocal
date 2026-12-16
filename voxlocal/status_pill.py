@@ -5,6 +5,7 @@ import ctypes
 import tkinter as tk
 import tkinter.font as tkfont
 
+from . import screens
 from .overlay import ACCENT, BORDER, CARD, REC, TEXT, TRANSPARENT, _round_rect
 
 MINT = "#3DDC97"
@@ -101,30 +102,39 @@ class StatusPill:
         except Exception:
             pass
 
-    def _screen_size(self) -> tuple[int, int]:
-        try:
-            return (
-                int(user32.GetSystemMetrics(78)),
-                int(user32.GetSystemMetrics(79)),
-            )
-        except Exception:
-            return self.top.winfo_screenwidth(), self.top.winfo_screenheight()
+    def _default_position(self) -> tuple[int, int]:
+        """Top center of the main screen. Never in a gap between monitors."""
+        left, top, right, _bottom = screens.primary_work_area(self.top)
+        x = left + max(0, (right - left - self.width) // 2)
+        y = top + 22
+        return int(x), int(y)
 
     def _clamp_position(self, x: int, y: int) -> tuple[int, int]:
-        screen_w, screen_h = self._screen_size()
-        x = min(max(int(x), 0), max(0, screen_w - self.width))
-        y = min(max(int(y), 0), max(0, screen_h - self.height))
-        return x, y
+        return screens.clamp_to_virtual(self.top, x, y, self.width, self.height)
 
     def _place(self) -> None:
         x, y = self._pos
-        if x < 0 or y < 0:
-            screen_w, _ = self._screen_size()
-            x = screen_w - self.width - 16
-            y = 22
+        if x < 0 or y < 0 or not screens.rect_is_visible(
+            self.top, x, y, self.width, self.height
+        ):
+            x, y = self._default_position()
         x, y = self._clamp_position(x, y)
         self._pos = (x, y)
         self.top.geometry(f"{self.width}x{self.height}+{x}+{y}")
+
+    def reset_position(self) -> None:
+        """Bring the pill back to the top center of the main screen."""
+        x, y = self._default_position()
+        x, y = self._clamp_position(x, y)
+        self._pos = (x, y)
+        self.top.geometry(f"{self.width}x{self.height}+{x}+{y}")
+        self.top.lift()
+        self._redraw()
+        if self.on_moved is not None:
+            try:
+                self.on_moved(x, y)
+            except Exception:
+                pass
 
     def _apply_scale(self) -> None:
         self._scale = self.scale
@@ -308,7 +318,14 @@ class StatusPill:
     def _release(self, _event) -> None:
         drag = self._drag
         self._drag = None
-        if drag is not None and drag["moved"] and self.on_moved is not None:
+        if drag is None or not drag["moved"]:
+            return
+        if not screens.rect_is_visible(
+            self.top, self._pos[0], self._pos[1], self.width, self.height
+        ):
+            self.reset_position()
+            return
+        if self.on_moved is not None:
             try:
                 self.on_moved(self._pos[0], self._pos[1])
             except Exception:

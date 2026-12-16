@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import tkinter as tk
 
+from . import screens
 from .overlay import ACCENT, BORDER, CARD, REC, _blend
 
 TRANSPARENT = "#010203"
@@ -111,30 +112,38 @@ class MicDock:
         except Exception:
             pass
 
-    @staticmethod
-    def _screen_bounds() -> tuple[int, int, int, int]:
-        left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-        top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
-        return (
-            left,
-            top,
-            left + user32.GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            top + user32.GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        )
+    def _default_position(self) -> tuple[int, int]:
+        """Right side, halfway down the main screen."""
+        left, top, right, bottom = screens.primary_work_area(self.top)
+        margin = int(round(24 * self._scale))
+        x = right - self.size - margin
+        y = top + max(0, (bottom - top - self.size) // 2)
+        return int(x), int(y)
 
     def _place(self, x: int, y: int) -> tuple[int, int]:
-        left, top, right, bottom = self._screen_bounds()
-        if x < 0 or y < 0:
-            x = right - self.size - int(22 * self._scale)
-            y = top + (bottom - top - self.size) // 2
+        if x < 0 or y < 0 or not screens.rect_is_visible(
+            self.top, int(x), int(y), self.size, self.size
+        ):
+            x, y = self._default_position()
         return self._apply_position(x, y)
 
     def _apply_position(self, x: int, y: int) -> tuple[int, int]:
-        left, top, right, bottom = self._screen_bounds()
-        x = min(max(int(x), left), max(left, right - self.size))
-        y = min(max(int(y), top), max(top, bottom - self.size))
+        x, y = screens.clamp_to_virtual(
+            self.top, int(x), int(y), self.size, self.size
+        )
         self.top.geometry(f"{self.size}x{self.size}+{x}+{y}")
         return x, y
+
+    def reset_position(self) -> None:
+        """Bring the mic button back to the main screen."""
+        x, y = self._default_position()
+        x, y = self._apply_position(x, y)
+        self.top.lift()
+        if self.on_saved is not None:
+            try:
+                self.on_saved(x, y)
+            except Exception:
+                pass
 
     def _apply_alpha(self) -> None:
         if self._shown:
@@ -219,6 +228,9 @@ class MicDock:
             x, y = drag["now"] or self._apply_position(
                 self.top.winfo_x(), self.top.winfo_y()
             )
+            if not screens.rect_is_visible(self.top, x, y, self.size, self.size):
+                x, y = self._default_position()
+                x, y = self._apply_position(x, y)
             try:
                 self.on_saved(x, y)
             except Exception:

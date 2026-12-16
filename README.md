@@ -22,8 +22,11 @@ VoxLocal merges the two older apps into one: **VoicePaste 2.0** (speech to text)
 **Hear your AI answer (from Local Voice)**
 - 54 Kokoro voices in 8 languages, with voice, speed and volume controls.
 - Always-on-top overlay pill with a spinner and label: it shows when an agent works, when
-  the voice speaks, and "Voice ready" when idle. Drag it anywhere; change its size from
-  0.5x to 2.0x or hide it.
+  the voice speaks, and "Voice ready" when idle. It opens at the top center of the main
+  screen. Drag it anywhere; change its size from 0.5x to 2.0x or hide it.
+- Wide desktop window with three columns for talk and clips, AI voice and phone, and
+  options and hotkeys. If the pill or the mic button is ever off screen, click
+  **Center now** next to "Center floating overlay" in Options.
 - Message feed with what the agents said and its state.
 - Multi-app bridge: Freebuff, Antigravity and other tools each keep their own working
   state and label. A final reply says which tool finished.

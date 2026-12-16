@@ -319,6 +319,7 @@ class VoxLocalApp(ctk.CTk):
         self._record_job: str | None = None
         self._hide_job: str | None = None
         self._saved_job: str | None = None
+        self._center_job: str | None = None
         self._status_job: str | None = None
         self._record_status_job: str | None = None
         self._engine_state = ""
@@ -355,16 +356,26 @@ class VoxLocalApp(ctk.CTk):
             ctk.ScalingTracker.get_window_dpi_scaling(self)
         except Exception:
             pass
-        scale = max(1.0, self.winfo_fpixels("1i") / 96.0)
-        width = int(470 * scale)
-        height = int(800 * scale)
+        # CustomTkinter multiplies width and height by the display scaling.
+        # Convert the wanted Tk pixel size first so the window fits the screen.
+        try:
+            dpi = float(ctk.ScalingTracker.get_window_dpi_scaling(self))
+        except Exception:
+            dpi = 1.0
+        if dpi <= 0.01:
+            dpi = 1.0
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
-        height = min(height, max(int(560 * scale), screen_h - 70))
+        width = min(1560, max(960, screen_w - 120))
+        height = min(1080, max(640, screen_h - 80))
         x = max(0, (screen_w - width) // 2)
-        y = max(24, (screen_h - height) // 2 - 10)
-        self.geometry(f"{width}x{height}+{x}+{y}")
-        self.minsize(int(430 * scale), int(620 * scale))
+        y = max(20, (screen_h - height) // 2 - 6)
+        self.geometry(
+            f"{round(width / dpi)}x{round(height / dpi)}+{x}+{y}"
+        )
+        self.minsize(
+            round(min(1120, width) / dpi), round(min(680, height) / dpi)
+        )
         try:
             self.iconbitmap(str(asset_path("voxlocal.ico")))
         except Exception:
@@ -377,9 +388,11 @@ class VoxLocalApp(ctk.CTk):
 
     # --------------------------------------------------------------------- ui
     def _build_ui(self) -> None:
-        pad = 22
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=pad, pady=(18, 10))
+        outer = ctk.CTkFrame(self, fg_color="transparent")
+        outer.pack(fill="both", expand=True, padx=24, pady=(12, 8))
+
+        header = ctk.CTkFrame(outer, fg_color="transparent")
+        header.pack(fill="x", pady=(0, 10))
 
         mark = tk.Canvas(
             header, width=38, height=38, bg=BG, highlightthickness=0, bd=0
@@ -435,8 +448,8 @@ class VoxLocalApp(ctk.CTk):
         )
         self.status.pack(side="right")
 
-        footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.pack(side="bottom", fill="x", padx=pad + 2, pady=(2, 8))
+        footer = ctk.CTkFrame(outer, fg_color="transparent")
+        footer.pack(side="bottom", fill="x", pady=(6, 0))
         self.engine_label = ctk.CTkLabel(
             footer,
             text="● Getting speech model ready...",
@@ -455,25 +468,52 @@ class VoxLocalApp(ctk.CTk):
         self.mic_label.pack(side="right")
         self.after(300, self._set_mic_label)
 
-        # the cards scroll when the window is short
-        self.body = ctk.CTkScrollableFrame(
-            self,
-            fg_color="transparent",
-            corner_radius=0,
-            scrollbar_button_color="#2A3142",
-            scrollbar_button_hover_color="#3A425C",
+        # three columns: talk and clips, AI voice and transcript, options
+        gap = 16
+        self.content = ctk.CTkFrame(outer, fg_color="transparent")
+        self.content.pack(fill="both", expand=True)
+        self.body = self.content
+        self.content.grid_rowconfigure(0, weight=1)
+        self.content.grid_columnconfigure(
+            0, weight=3, uniform="columns", minsize=300
         )
-        self.body.pack(fill="both", expand=True)
+        self.content.grid_columnconfigure(
+            1, weight=4, uniform="columns", minsize=390
+        )
+        self.content.grid_columnconfigure(
+            2, weight=3, uniform="columns", minsize=300
+        )
+
+        def make_column(index: int) -> ctk.CTkScrollableFrame:
+            column = ctk.CTkScrollableFrame(
+                self.content,
+                fg_color="transparent",
+                corner_radius=0,
+                scrollbar_button_color="#2A3142",
+                scrollbar_button_hover_color="#3A425C",
+            )
+            if index == 0:
+                padx = (2, gap // 2)
+            elif index == 1:
+                padx = (gap // 2, gap // 2)
+            else:
+                padx = (gap // 2, 2)
+            column.grid(row=0, column=index, sticky="nsew", padx=padx)
+            return column
+
+        left_col = make_column(0)
+        mid_col = make_column(1)
+        right_col = make_column(2)
 
         # hero
         self.hero = ctk.CTkFrame(
-            self.body,
+            left_col,
             fg_color=CARD,
             corner_radius=20,
             border_width=1,
             border_color=BORDER,
         )
-        self.hero.pack(fill="x", padx=pad, pady=(0, 12))
+        self.hero.pack(fill="x", padx=2, pady=(2, 12))
 
         target_row = ctk.CTkFrame(self.hero, fg_color="transparent")
         target_row.pack(fill="x", padx=17, pady=(13, 0))
@@ -501,7 +541,7 @@ class VoxLocalApp(ctk.CTk):
         )
         self.target_label.pack(side="right", padx=(0, 8))
 
-        self.talk = TalkButton(self.hero, size=138, bg=CARD, on_click=self._toggle)
+        self.talk = TalkButton(self.hero, size=126, bg=CARD, on_click=self._toggle)
         self.talk.pack(pady=(7, 3))
 
         self.hero_title = ctk.CTkLabel(
@@ -532,13 +572,13 @@ class VoxLocalApp(ctk.CTk):
 
         # ai voice (local text to speech)
         self.voice_card = ctk.CTkFrame(
-            self.body,
+            mid_col,
             fg_color=CARD,
             corner_radius=20,
             border_width=1,
             border_color=BORDER,
         )
-        self.voice_card.pack(fill="x", padx=pad, pady=(0, 12))
+        self.voice_card.pack(fill="x", padx=2, pady=(2, 12))
         voice_head = ctk.CTkFrame(self.voice_card, fg_color="transparent")
         voice_head.pack(fill="x", padx=16, pady=(11, 0))
         ctk.CTkLabel(
@@ -592,26 +632,22 @@ class VoxLocalApp(ctk.CTk):
         self.voice_menu.set(self.settings.tts_voice)
         self.voice_menu.pack(side="right")
 
-        speed_wrap = ctk.CTkFrame(self.voice_card, fg_color="transparent")
-        speed_wrap.pack(fill="x", padx=16, pady=(7, 0))
+        sliders_row = ctk.CTkFrame(self.voice_card, fg_color="transparent")
+        sliders_row.pack(fill="x", padx=16, pady=(10, 2))
+        sliders_row.grid_columnconfigure(0, weight=1, uniform="sliders")
+        sliders_row.grid_columnconfigure(1, weight=1, uniform="sliders")
+
+        speed_wrap = ctk.CTkFrame(sliders_row, fg_color="transparent")
+        speed_wrap.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         speed_top = ctk.CTkFrame(speed_wrap, fg_color="transparent")
         speed_top.pack(fill="x")
-        speed_labels = ctk.CTkFrame(speed_top, fg_color="transparent")
-        speed_labels.pack(side="left")
         ctk.CTkLabel(
-            speed_labels,
+            speed_top,
             text="Speed",
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             text_color=TEXT,
             anchor="w",
-        ).pack(anchor="w")
-        ctk.CTkLabel(
-            speed_labels,
-            text="Changes from the next sentence",
-            font=ctk.CTkFont(family="Segoe UI", size=9),
-            text_color=MUTED,
-            anchor="w",
-        ).pack(anchor="w")
+        ).pack(side="left")
         self.speed_value = ctk.CTkLabel(
             speed_top,
             text=_fmt_mult(self.settings.tts_speed),
@@ -619,6 +655,13 @@ class VoxLocalApp(ctk.CTk):
             text_color=TEXT,
         )
         self.speed_value.pack(side="right")
+        ctk.CTkLabel(
+            speed_wrap,
+            text="From the next sentence",
+            font=ctk.CTkFont(family="Segoe UI", size=9),
+            text_color=MUTED,
+            anchor="w",
+        ).pack(fill="x")
         self.speed_slider = ctk.CTkSlider(
             speed_wrap,
             from_=0.5,
@@ -634,26 +677,17 @@ class VoxLocalApp(ctk.CTk):
         self.speed_slider.set(self.settings.tts_speed)
         self.speed_slider.pack(fill="x", pady=(5, 0))
 
-        volume_wrap = ctk.CTkFrame(self.voice_card, fg_color="transparent")
-        volume_wrap.pack(fill="x", padx=16, pady=(8, 0))
+        volume_wrap = ctk.CTkFrame(sliders_row, fg_color="transparent")
+        volume_wrap.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
         volume_top = ctk.CTkFrame(volume_wrap, fg_color="transparent")
         volume_top.pack(fill="x")
-        volume_labels = ctk.CTkFrame(volume_top, fg_color="transparent")
-        volume_labels.pack(side="left")
         ctk.CTkLabel(
-            volume_labels,
+            volume_top,
             text="Volume",
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             text_color=TEXT,
             anchor="w",
-        ).pack(anchor="w")
-        ctk.CTkLabel(
-            volume_labels,
-            text="Live, even in the middle of a sentence",
-            font=ctk.CTkFont(family="Segoe UI", size=9),
-            text_color=MUTED,
-            anchor="w",
-        ).pack(anchor="w")
+        ).pack(side="left")
         self.volume_value = ctk.CTkLabel(
             volume_top,
             text=f"{int(round(self.settings.tts_volume * 100))}%",
@@ -661,6 +695,13 @@ class VoxLocalApp(ctk.CTk):
             text_color=TEXT,
         )
         self.volume_value.pack(side="right")
+        ctk.CTkLabel(
+            volume_wrap,
+            text="Live while it speaks",
+            font=ctk.CTkFont(family="Segoe UI", size=9),
+            text_color=MUTED,
+            anchor="w",
+        ).pack(fill="x")
         self.volume_slider = ctk.CTkSlider(
             volume_wrap,
             from_=0.0,
@@ -674,7 +715,7 @@ class VoxLocalApp(ctk.CTk):
             command=self._on_volume_change,
         )
         self.volume_slider.set(self.settings.tts_volume)
-        self.volume_slider.pack(fill="x", pady=(5, 2))
+        self.volume_slider.pack(fill="x", pady=(5, 0))
 
         ctk.CTkFrame(self.voice_card, height=1, fg_color=BORDER).pack(
             fill="x", padx=16, pady=(6, 0)
@@ -771,16 +812,16 @@ class VoxLocalApp(ctk.CTk):
 
         # options
         self.options = ctk.CTkFrame(
-            self.body,
+            right_col,
             fg_color=CARD,
             corner_radius=20,
             border_width=1,
             border_color=BORDER,
         )
-        self.options.pack(fill="x", padx=pad, pady=(0, 12))
+        self.options.pack(fill="x", padx=2, pady=(2, 12))
 
         opt_head = ctk.CTkFrame(self.options, fg_color="transparent")
-        opt_head.pack(fill="x", padx=16, pady=(11, 2))
+        opt_head.pack(fill="x", padx=16, pady=(8, 2))
         ctk.CTkLabel(
             opt_head,
             text="OPTIONS",
@@ -838,6 +879,37 @@ class VoxLocalApp(ctk.CTk):
             "Drag it anywhere. Click to talk",
             self.var_dock,
         )
+        center_row = ctk.CTkFrame(self.options, fg_color="transparent", height=44)
+        center_row.pack(fill="x", padx=16, pady=(0, 4))
+        center_labels = ctk.CTkFrame(center_row, fg_color="transparent")
+        center_labels.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(
+            center_labels,
+            text="Center floating overlay",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color=TEXT,
+            anchor="w",
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            center_labels,
+            text="Put both back on your main screen",
+            font=ctk.CTkFont(family="Segoe UI", size=9),
+            text_color=MUTED,
+            anchor="w",
+        ).pack(anchor="w")
+        self.center_button = ctk.CTkButton(
+            center_row,
+            text="Center now",
+            width=86,
+            height=28,
+            corner_radius=8,
+            fg_color=CARD_2,
+            hover_color=BORDER,
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=10),
+            command=self._center_floating,
+        )
+        self.center_button.pack(side="right", padx=(8, 0))
         ctk.CTkFrame(self.options, height=1, fg_color=BORDER).pack(
             fill="x", padx=16
         )
@@ -860,15 +932,15 @@ class VoxLocalApp(ctk.CTk):
 
         # hotkeys
         self.hotkeys_card = ctk.CTkFrame(
-            self.body,
+            right_col,
             fg_color=CARD,
             corner_radius=20,
             border_width=1,
             border_color=BORDER,
         )
-        self.hotkeys_card.pack(fill="x", padx=pad, pady=(0, 12))
+        self.hotkeys_card.pack(fill="x", padx=2, pady=(0, 2))
         hotkey_head = ctk.CTkFrame(self.hotkeys_card, fg_color="transparent")
-        hotkey_head.pack(fill="x", padx=16, pady=(10, 0))
+        hotkey_head.pack(fill="x", padx=16, pady=(8, 0))
         ctk.CTkLabel(
             hotkey_head,
             text="HOTKEYS",
@@ -896,17 +968,17 @@ class VoxLocalApp(ctk.CTk):
             text_color=MUTED,
             anchor="w",
         )
-        self.hotkey_note.pack(fill="x", padx=16, pady=(1, 9))
+        self.hotkey_note.pack(fill="x", padx=16, pady=(1, 6))
 
         # phone remote
         self.phone_card = ctk.CTkFrame(
-            self.body,
+            mid_col,
             fg_color=CARD,
             corner_radius=20,
             border_width=1,
             border_color=BORDER,
         )
-        self.phone_card.pack(fill="x", padx=pad, pady=(0, 12))
+        self.phone_card.pack(fill="x", padx=2, pady=(0, 12))
         phone_head = ctk.CTkFrame(self.phone_card, fg_color="transparent")
         phone_head.pack(fill="x", padx=16, pady=(10, 0))
         ctk.CTkLabel(
@@ -942,7 +1014,7 @@ class VoxLocalApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=9),
             text_color=MUTED,
             anchor="w",
-            wraplength=370,
+            wraplength=410,
         )
         self.phone_hint.pack(fill="x", padx=16, pady=(2, 3))
         phone_link_row = ctk.CTkFrame(self.phone_card, fg_color="transparent")
@@ -981,20 +1053,20 @@ class VoxLocalApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=9),
             text_color=MUTED_2,
             anchor="w",
-            wraplength=370,
+            wraplength=410,
             justify="left",
         ).pack(fill="x", padx=16, pady=(0, 9))
         self._set_phone_url("Off")
 
         # transcript
         self.transcript_card = ctk.CTkFrame(
-            self.body,
+            mid_col,
             fg_color=CARD,
             corner_radius=20,
             border_width=1,
             border_color=BORDER,
         )
-        self.transcript_card.pack(fill="x", padx=pad, pady=(0, 12))
+        self.transcript_card.pack(fill="x", padx=2, pady=(0, 12))
         tx_head = ctk.CTkFrame(self.transcript_card, fg_color="transparent")
         tx_head.pack(fill="x", padx=16, pady=(10, 4))
         ctk.CTkLabel(
@@ -1018,7 +1090,7 @@ class VoxLocalApp(ctk.CTk):
         self.copy_button.pack(side="right")
         self.transcript = ctk.CTkTextbox(
             self.transcript_card,
-            height=62,
+            height=52,
             corner_radius=10,
             fg_color="#0C1018",
             border_width=0,
@@ -1032,13 +1104,13 @@ class VoxLocalApp(ctk.CTk):
 
         # last ten clips
         self.history_card = ctk.CTkFrame(
-            self.body,
+            left_col,
             fg_color=CARD,
             corner_radius=20,
             border_width=1,
             border_color=BORDER,
         )
-        self.history_card.pack(fill="x", padx=pad, pady=(0, 12))
+        self.history_card.pack(fill="x", padx=2, pady=(0, 2))
         history_head = ctk.CTkFrame(self.history_card, fg_color="transparent")
         history_head.pack(fill="x", padx=16, pady=(10, 2))
         ctk.CTkLabel(
@@ -1080,8 +1152,8 @@ class VoxLocalApp(ctk.CTk):
         indent: int = 0,
     ) -> ctk.CTkSwitch:
         parent = parent or self.options
-        row = ctk.CTkFrame(parent, fg_color="transparent", height=50)
-        row.pack(fill="x", padx=(16 + indent, 16), pady=3)
+        row = ctk.CTkFrame(parent, fg_color="transparent", height=44)
+        row.pack(fill="x", padx=(16 + indent, 16), pady=2)
         labels = ctk.CTkFrame(row, fg_color="transparent")
         labels.pack(side="left", fill="x", expand=True)
         title_label = ctk.CTkLabel(
@@ -1136,7 +1208,7 @@ class VoxLocalApp(ctk.CTk):
 
     def _hotkey_row(self, key: str, title: str, subtitle: str) -> None:
         row = ctk.CTkFrame(self.hotkeys_card, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=4)
+        row.pack(fill="x", padx=16, pady=2)
         labels = ctk.CTkFrame(row, fg_color="transparent")
         labels.pack(side="left", fill="x", expand=True)
         ctk.CTkLabel(
@@ -2262,14 +2334,14 @@ class VoxLocalApp(ctk.CTk):
                 self.history_list,
                 text=f"{stamp}   {preview}",
                 anchor="w",
-                height=30,
+                height=28,
                 corner_radius=8,
                 fg_color=CARD_2,
                 hover_color=BORDER,
                 text_color=TEXT,
                 font=ctk.CTkFont(family="Segoe UI", size=10),
                 command=lambda value=entry.text: self._copy_history(value),
-            ).pack(fill="x", pady=2)
+            ).pack(fill="x", pady=1)
 
     def _copy_history(self, text: str) -> None:
         if set_clipboard_text(text):
@@ -2334,6 +2406,28 @@ class VoxLocalApp(ctk.CTk):
             save_settings(self.settings)
         except OSError as exc:
             logger.warning("Could not save overlay position: %s", exc)
+
+    def _center_floating(self) -> None:
+        """Move the voice pill and the mic button back to the main screen."""
+        if self.pill is not None:
+            self.pill.reset_position()
+        if self.dock is not None:
+            self.dock.reset_position()
+        if self._center_job is not None:
+            try:
+                self.after_cancel(self._center_job)
+            except Exception:
+                pass
+        self.center_button.configure(
+            text="Centered", fg_color="#15251E", text_color=GREEN
+        )
+        self._center_job = self.after(1500, self._reset_center_button)
+
+    def _reset_center_button(self) -> None:
+        self._center_job = None
+        self.center_button.configure(
+            text="Center now", fg_color=CARD_2, text_color=TEXT
+        )
 
     def _test_voice(self) -> None:
         try:

@@ -33,9 +33,11 @@ VoxLocal merges the two older apps into one: **VoicePaste 2.0** (speech to text)
   overlay still work. Click the VoxLocal tray icon to open the window again. Right-click
   it for **Open VoxLocal** and **Quit VoxLocal**. Starting VoxLocal.exe again also opens
   the hidden window.
-- Recent clips: each of your last 10 clips has a **▶** button that reads it aloud in the
-  current AI voice (voice, speed and volume from the AI voice card). Press **■** to stop.
-  Click the clip text to copy it.
+- Two lists in the left column. **My recent clips** keeps your last 10 clips, and **AI
+  replies** under it keeps the last 10 things your AI said out loud. Every row in both
+  lists has a **▶** button that reads it aloud in the current AI voice (voice, speed and
+  volume from the AI voice card); press **■** to stop. Click the row text to copy it. AI
+  replies are saved in `replies.json` next to `history.json`.
 - Message feed with what the agents said and its state.
 - Multi-app bridge: Freebuff, Antigravity and other tools each keep their own working
   state and label. A final reply says which tool finished.

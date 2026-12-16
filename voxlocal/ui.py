@@ -19,10 +19,14 @@ from .close_dialog import CloseDialog
 from .config import (
     HISTORY_LIMIT,
     MODELS_DIR,
+    REPLIES_LIMIT,
     HistoryEntry,
+    ReplyEntry,
     load_history,
+    load_replies,
     load_settings,
     save_history,
+    save_replies,
     save_settings,
 )
 from .context import (
@@ -297,6 +301,7 @@ class VoxLocalApp(ctk.CTk):
 
         self.settings = load_settings()
         self._history = load_history()
+        self._replies = load_replies()
         self._shot_count = 0
         self._taking_shot = False
         self.recorder = Recorder()
@@ -318,7 +323,10 @@ class VoxLocalApp(ctk.CTk):
         self._tts_syncing = False
         self._clip_play_id: int | None = None
         self._clip_play_text = ""
+        self._clip_play_kind = ""
         self._history_play_buttons: list[tuple[str, ctk.CTkButton]] = []
+        self._reply_play_buttons: list[tuple[str, ctk.CTkButton]] = []
+        self._last_reply_id = 0
         self.mode = "idle"
         self._target: AppWindow | None = None
         self._target_at_start: AppWindow | None = None
@@ -529,10 +537,10 @@ class VoxLocalApp(ctk.CTk):
             border_width=1,
             border_color=BORDER,
         )
-        self.hero.pack(fill="x", padx=2, pady=(2, 12))
+        self.hero.pack(fill="x", padx=2, pady=(2, 10))
 
         target_row = ctk.CTkFrame(self.hero, fg_color="transparent")
-        target_row.pack(fill="x", padx=17, pady=(13, 0))
+        target_row.pack(fill="x", padx=17, pady=(10, 0))
         ctk.CTkLabel(
             target_row,
             text="SENDING TO",
@@ -557,13 +565,13 @@ class VoxLocalApp(ctk.CTk):
         )
         self.target_label.pack(side="right", padx=(0, 8))
 
-        self.talk = TalkButton(self.hero, size=126, bg=CARD, on_click=self._toggle)
-        self.talk.pack(pady=(7, 3))
+        self.talk = TalkButton(self.hero, size=104, bg=CARD, on_click=self._toggle)
+        self.talk.pack(pady=(5, 2))
 
         self.hero_title = ctk.CTkLabel(
             self.hero,
             text="Press to talk",
-            font=ctk.CTkFont(family="Segoe UI", size=17, weight="bold"),
+            font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"),
             text_color=TEXT,
         )
         self.hero_title.pack()
@@ -573,7 +581,7 @@ class VoxLocalApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=10),
             text_color=MUTED,
         )
-        self.hero_sub.pack(pady=(1, 5))
+        self.hero_sub.pack(pady=(1, 4))
 
         self.hotkey_chip = ctk.CTkLabel(
             self.hero,
@@ -584,7 +592,7 @@ class VoxLocalApp(ctk.CTk):
             text_color="#A9B0C4",
             font=ctk.CTkFont(family="Consolas", size=10),
         )
-        self.hotkey_chip.pack(pady=(0, 13))
+        self.hotkey_chip.pack(pady=(0, 10))
 
         # ai voice (local text to speech)
         self.voice_card = ctk.CTkFrame(
@@ -1128,10 +1136,10 @@ class VoxLocalApp(ctk.CTk):
         )
         self.history_card.pack(fill="x", padx=2, pady=(0, 2))
         history_head = ctk.CTkFrame(self.history_card, fg_color="transparent")
-        history_head.pack(fill="x", padx=16, pady=(10, 2))
+        history_head.pack(fill="x", padx=16, pady=(8, 1))
         ctk.CTkLabel(
             history_head,
-            text="RECENT CLIPS",
+            text="MY RECENT CLIPS",
             font=ctk.CTkFont(family="Segoe UI", size=9, weight="bold"),
             text_color=MUTED_2,
         ).pack(side="left")
@@ -1147,16 +1155,56 @@ class VoxLocalApp(ctk.CTk):
         self.history_chip.pack(side="right")
         ctk.CTkLabel(
             self.history_card,
-            text=f"▶ plays the clip in the AI voice. Click the text to copy it.",
+            text="▶ plays the clip in the AI voice. Click the text to copy it.",
             font=ctk.CTkFont(family="Segoe UI", size=9),
             text_color=MUTED,
             anchor="w",
-        ).pack(fill="x", padx=16, pady=(0, 4))
+        ).pack(fill="x", padx=16, pady=(0, 2))
         self.history_list = ctk.CTkFrame(
             self.history_card, fg_color="transparent"
         )
-        self.history_list.pack(fill="x", padx=12, pady=(2, 10))
+        self.history_list.pack(fill="x", padx=12, pady=(1, 8))
         self._render_history()
+
+        # last ten AI replies (what the AI said out loud)
+        self.replies_card = ctk.CTkFrame(
+            left_col,
+            fg_color=CARD,
+            corner_radius=20,
+            border_width=1,
+            border_color=BORDER,
+        )
+        self.replies_card.pack(fill="x", padx=2, pady=(0, 2))
+        replies_head = ctk.CTkFrame(self.replies_card, fg_color="transparent")
+        replies_head.pack(fill="x", padx=16, pady=(8, 1))
+        ctk.CTkLabel(
+            replies_head,
+            text="AI REPLIES",
+            font=ctk.CTkFont(family="Segoe UI", size=9, weight="bold"),
+            text_color=MUTED_2,
+        ).pack(side="left")
+        self.replies_chip = ctk.CTkLabel(
+            replies_head,
+            text=f"  0/{REPLIES_LIMIT}  ",
+            height=20,
+            corner_radius=10,
+            fg_color="#20263A",
+            text_color=MUTED,
+            font=ctk.CTkFont(family="Segoe UI", size=8, weight="bold"),
+        )
+        self.replies_chip.pack(side="right")
+        ctk.CTkLabel(
+            self.replies_card,
+            text="▶ plays the reply again. Click the text to copy it.",
+            font=ctk.CTkFont(family="Segoe UI", size=9),
+            text_color=MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=16, pady=(0, 2))
+        self.replies_list = ctk.CTkFrame(
+            self.replies_card, fg_color="transparent"
+        )
+        self.replies_list.pack(fill="x", padx=12, pady=(1, 8))
+        self._render_replies()
 
     def _toggle_row(
         self,
@@ -2353,6 +2401,7 @@ class VoxLocalApp(ctk.CTk):
                 preview = preview[:49] + "..."
             playing = (
                 self._clip_play_id is not None
+                and self._clip_play_kind == "clips"
                 and self._clip_play_text == entry.text
             )
             row = ctk.CTkFrame(
@@ -2362,29 +2411,121 @@ class VoxLocalApp(ctk.CTk):
             play_button = ctk.CTkButton(
                 row,
                 text="■" if playing else "▶",
-                width=28,
-                height=24,
-                corner_radius=7,
+                width=26,
+                height=20,
+                corner_radius=6,
                 fg_color=ACCENT if playing else "transparent",
                 hover_color=ACCENT_HOVER if playing else BORDER,
                 text_color="#FFFFFF" if playing else TEXT,
-                font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
-                command=lambda value=entry.text: self._play_history(value),
+                font=ctk.CTkFont(family="Segoe UI", size=9, weight="bold"),
+                command=lambda value=entry.text: self._play_history(
+                    value, "clips"
+                ),
             )
-            play_button.pack(side="left", padx=(3, 0), pady=3)
+            play_button.pack(side="left", padx=(3, 0), pady=1)
             ctk.CTkButton(
                 row,
                 text=f"{stamp}   {preview}",
                 anchor="w",
-                height=24,
-                corner_radius=7,
+                height=20,
+                corner_radius=6,
                 fg_color="transparent",
                 hover_color=BORDER,
                 text_color=TEXT,
-                font=ctk.CTkFont(family="Segoe UI", size=10),
+                font=ctk.CTkFont(family="Segoe UI", size=9),
                 command=lambda value=entry.text: self._copy_history(value),
-            ).pack(side="left", fill="x", expand=True, padx=(2, 3), pady=3)
+            ).pack(side="left", fill="x", expand=True, padx=(2, 3), pady=1)
             self._history_play_buttons.append((entry.text, play_button))
+
+    def _render_replies(self) -> None:
+        for child in self.replies_list.winfo_children():
+            child.destroy()
+        self._reply_play_buttons = []
+        self.replies_chip.configure(
+            text=f"  {len(self._replies)}/{REPLIES_LIMIT}  "
+        )
+        if not self._replies:
+            ctk.CTkLabel(
+                self.replies_list,
+                text="No AI replies yet. What your AI says out loud shows here.",
+                font=ctk.CTkFont(family="Segoe UI", size=9),
+                text_color=MUTED_2,
+                anchor="w",
+            ).pack(fill="x", padx=4, pady=5)
+            return
+
+        now = datetime.now()
+        for entry in self._replies:
+            stamp = (
+                entry.when.strftime("%H:%M")
+                if entry.when.date() == now.date()
+                else entry.when.strftime("%b %d")
+            )
+            body = f"{entry.app}: {entry.text}" if entry.app else entry.text
+            preview = " ".join(body.split())
+            if len(preview) > 52:
+                preview = preview[:49] + "..."
+            playing = (
+                self._clip_play_id is not None
+                and self._clip_play_kind == "replies"
+                and self._clip_play_text == entry.text
+            )
+            row = ctk.CTkFrame(
+                self.replies_list, fg_color=CARD_2, corner_radius=8
+            )
+            row.pack(fill="x", pady=1)
+            play_button = ctk.CTkButton(
+                row,
+                text="■" if playing else "▶",
+                width=26,
+                height=20,
+                corner_radius=6,
+                fg_color=ACCENT if playing else "transparent",
+                hover_color=ACCENT_HOVER if playing else BORDER,
+                text_color="#FFFFFF" if playing else TEXT,
+                font=ctk.CTkFont(family="Segoe UI", size=9, weight="bold"),
+                command=lambda value=entry.text: self._play_history(
+                    value, "replies"
+                ),
+            )
+            play_button.pack(side="left", padx=(3, 0), pady=1)
+            ctk.CTkButton(
+                row,
+                text=f"{stamp}   {preview}",
+                anchor="w",
+                height=20,
+                corner_radius=6,
+                fg_color="transparent",
+                hover_color=BORDER,
+                text_color=TEXT,
+                font=ctk.CTkFont(family="Segoe UI", size=9),
+                command=lambda value=entry.text: self._copy_history(value),
+            ).pack(side="left", fill="x", expand=True, padx=(2, 3), pady=1)
+            self._reply_play_buttons.append((entry.text, play_button))
+
+    def _remember_reply(self, text: str, app: str = "") -> bool:
+        clean = text.strip()
+        if not clean:
+            return False
+        app = app.strip()
+        if self._replies and self._replies[0].text == clean and self._replies[0].app == app:
+            return False
+        self._replies = [entry for entry in self._replies if entry.text != clean]
+        self._replies.insert(
+            0,
+            ReplyEntry(
+                text=clean,
+                app=app,
+                when=datetime.now(),
+            ),
+        )
+        self._replies = self._replies[:REPLIES_LIMIT]
+        try:
+            save_replies(self._replies)
+        except OSError as exc:
+            logger.warning("Could not save the AI replies: %s", exc)
+        self._render_replies()
+        return True
 
     def _clip_play_active(self) -> bool:
         playing_id = self._clip_play_id
@@ -2399,13 +2540,18 @@ class VoxLocalApp(ctk.CTk):
                 return entry.get("status") in ("queued", "speaking")
         return False
 
-    def _play_history(self, text: str) -> None:
-        """Hear a recent clip in the current AI voice. Press again to stop."""
+    def _play_history(self, text: str, kind: str = "clips") -> None:
+        """Hear a clip or reply in the current AI voice. Press again to stop."""
         active = self._clip_play_active()
-        same = active and self._clip_play_text == text
+        same = (
+            active
+            and self._clip_play_kind == kind
+            and self._clip_play_text == text
+        )
         had_current = self._clip_play_id is not None
         self._clip_play_id = None
         self._clip_play_text = ""
+        self._clip_play_kind = ""
         if had_current:
             try:
                 self.tts.stop()
@@ -2413,16 +2559,20 @@ class VoxLocalApp(ctk.CTk):
                 pass
         if same:
             self._render_history()
+            self._render_replies()
             return
         try:
             self._clip_play_id = self.tts.speak(text, source="you")
             self._clip_play_text = text
+            self._clip_play_kind = kind
         except Exception as exc:
             logger.warning("Could not play the clip: %s", exc)
             self._clip_play_id = None
             self._clip_play_text = ""
+            self._clip_play_kind = ""
             self._flash_status("Play failed", "error", 1600)
         self._render_history()
+        self._render_replies()
 
     def _copy_history(self, text: str) -> None:
         if set_clipboard_text(text):
@@ -2587,7 +2737,26 @@ class VoxLocalApp(ctk.CTk):
             ):
                 self._clip_play_id = None
                 self._clip_play_text = ""
+                self._clip_play_kind = ""
                 self._render_history()
+                self._render_replies()
+        history_entries = snap["history"]
+        new_replies = [
+            item
+            for item in history_entries
+            if int(item.get("id", 0)) > self._last_reply_id
+        ]
+        if new_replies:
+            self._last_reply_id = max(
+                int(item.get("id", 0)) for item in new_replies
+            )
+            for item in reversed(new_replies):
+                if str(item.get("source", "")) in ("you", "test"):
+                    continue
+                reply_text = str(item.get("text", "")).strip()
+                if not reply_text:
+                    continue
+                self._remember_reply(reply_text, str(item.get("app") or ""))
         state = snap["engine_state"]
         if state == "error":
             self.voice_chip.configure(

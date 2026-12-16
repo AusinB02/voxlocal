@@ -29,6 +29,8 @@ LOG_PATH = APP_DIR / "voxlocal.log"
 MODELS_DIR = APP_DIR / "models"
 HISTORY_PATH = APP_DIR / "history.json"
 HISTORY_LIMIT = 10
+REPLIES_PATH = APP_DIR / "replies.json"
+REPLIES_LIMIT = 10
 
 KOKORO_MODEL_FILE = "kokoro-v1.0.onnx"
 KOKORO_VOICES_FILE = "voices-v1.0.bin"
@@ -265,3 +267,61 @@ def save_history(entries: list[HistoryEntry]) -> None:
     tmp = HISTORY_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp.replace(HISTORY_PATH)
+
+
+@dataclass(frozen=True)
+class ReplyEntry:
+    """One reply that the AI voice spoke out loud."""
+
+    text: str
+    app: str
+    when: datetime
+
+
+def load_replies() -> list[ReplyEntry]:
+    """Read the last AI replies. A broken file just starts a new list."""
+    try:
+        raw = json.loads(REPLIES_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+
+    entries: list[ReplyEntry] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        app = item.get("app")
+        try:
+            when = datetime.fromisoformat(str(item.get("when")))
+        except ValueError:
+            when = datetime.now()
+        entries.append(
+            ReplyEntry(
+                text=text,
+                app=app if isinstance(app, str) else "",
+                when=when,
+            )
+        )
+        if len(entries) >= REPLIES_LIMIT:
+            break
+    return entries
+
+
+def save_replies(entries: list[ReplyEntry]) -> None:
+    """Keep the newest AI replies, at most ten."""
+    ensure_app_dir()
+    payload = [
+        {
+            "text": entry.text,
+            "app": entry.app,
+            "when": entry.when.isoformat(timespec="seconds"),
+        }
+        for entry in entries[:REPLIES_LIMIT]
+    ]
+    tmp = REPLIES_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(REPLIES_PATH)

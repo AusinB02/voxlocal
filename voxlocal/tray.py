@@ -1,8 +1,8 @@
 """System tray icon: the small VoxLocal icon near the clock (bottom right).
 
 It runs on its own thread with a hidden window and a normal Windows message
-loop. Click events call back into the app, which puts them on its thread-safe
-event queue.
+loop. Click and menu events call back into the app, which puts them on its
+thread-safe event queue.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ WNDPROC = ctypes.WINFUNCTYPE(
     LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
 )
 
+WM_NULL = 0x0000
 WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
 WM_LBUTTONUP = 0x0202
@@ -42,7 +43,15 @@ LR_LOADFROMFILE = 0x00000010
 LR_DEFAULTSIZE = 0x00000040
 IDI_APPLICATION = 32512
 
+MF_STRING = 0x00000000
+MF_SEPARATOR = 0x00000800
+TPM_RIGHTBUTTON = 0x0002
+TPM_NONOTIFY = 0x0080
+TPM_RETURNCMD = 0x0100
+
 TRAY_ID = 1
+MENU_OPEN = 1
+MENU_QUIT = 2
 
 
 class GUID(ctypes.Structure):
@@ -157,6 +166,31 @@ user32.LoadIconW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 user32.LoadIconW.restype = wintypes.HANDLE
 user32.DestroyIcon.argtypes = [wintypes.HANDLE]
 user32.DestroyIcon.restype = wintypes.BOOL
+user32.CreatePopupMenu.argtypes = []
+user32.CreatePopupMenu.restype = wintypes.HANDLE
+user32.AppendMenuW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.UINT,
+    ctypes.c_size_t,
+    wintypes.LPCWSTR,
+]
+user32.AppendMenuW.restype = wintypes.BOOL
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.GetCursorPos.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.TrackPopupMenu.argtypes = [
+    wintypes.HANDLE,
+    wintypes.UINT,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.HWND,
+    ctypes.c_void_p,
+]
+user32.TrackPopupMenu.restype = wintypes.UINT
+user32.DestroyMenu.argtypes = [wintypes.HANDLE]
+user32.DestroyMenu.restype = wintypes.BOOL
 shell32.Shell_NotifyIconW.argtypes = [
     wintypes.DWORD,
     ctypes.POINTER(NOTIFYICONDATAW),
@@ -165,11 +199,13 @@ shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
 
 class TrayIcon:
-    """One notification-area icon; a click opens the app window."""
+    """One notification-area icon. Left click opens the window; right click
+    shows the Open VoxLocal / Quit VoxLocal menu."""
 
-    def __init__(self, icon_path, on_open, tooltip: str = "VoxLocal"):
+    def __init__(self, icon_path, on_open, on_quit=None, tooltip: str = "VoxLocal"):
         self._icon_path = str(icon_path) if icon_path else ""
         self._on_open = on_open
+        self._on_quit = on_quit
         self._tooltip = tooltip[:127]
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -267,8 +303,10 @@ class TrayIcon:
         try:
             if msg == WM_TRAY:
                 event = int(lparam) & 0xFFFF
-                if event in (WM_LBUTTONUP, WM_RBUTTONUP):
+                if event == WM_LBUTTONUP:
                     self._fire(self._on_open)
+                elif event == WM_RBUTTONUP:
+                    self._show_menu(hwnd)
                 return 0
             if self._taskbar_created and msg == self._taskbar_created:
                 # Explorer restarted: put the icon back.
@@ -352,6 +390,35 @@ class TrayIcon:
         self._hicon = None
         self._own_icon = False
         self.ok = False
+
+    def _show_menu(self, hwnd) -> None:
+        menu = user32.CreatePopupMenu()
+        if not menu:
+            return
+        choice = 0
+        try:
+            user32.AppendMenuW(menu, MF_STRING, MENU_OPEN, "Open VoxLocal")
+            user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(menu, MF_STRING, MENU_QUIT, "Quit VoxLocal")
+            point = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(point))
+            user32.SetForegroundWindow(hwnd)
+            choice = user32.TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                None,
+            )
+            user32.PostMessageW(hwnd, WM_NULL, 0, 0)
+        finally:
+            user32.DestroyMenu(menu)
+        if choice == MENU_OPEN:
+            self._fire(self._on_open)
+        elif choice == MENU_QUIT:
+            self._fire(self._on_quit)
 
     @staticmethod
     def _fire(callback) -> None:

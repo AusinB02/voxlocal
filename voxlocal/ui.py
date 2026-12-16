@@ -316,6 +316,9 @@ class VoxLocalApp(ctk.CTk):
         self._voice_sig = ""
         self._voices_shown = 0
         self._tts_syncing = False
+        self._clip_play_id: int | None = None
+        self._clip_play_text = ""
+        self._history_play_buttons: list[tuple[str, ctk.CTkButton]] = []
         self.mode = "idle"
         self._target: AppWindow | None = None
         self._target_at_start: AppWindow | None = None
@@ -348,6 +351,7 @@ class VoxLocalApp(ctk.CTk):
         self.tray = TrayIcon(
             asset_path("voxlocal.ico"),
             on_open=lambda: self.events.put(("tray_open", None)),
+            on_quit=lambda: self.events.put(("tray_quit", None)),
         )
         self.tray.start()
         self.after(180, self._poll_tts)
@@ -1143,7 +1147,7 @@ class VoxLocalApp(ctk.CTk):
         self.history_chip.pack(side="right")
         ctk.CTkLabel(
             self.history_card,
-            text=f"Click a clip to copy it. The newest {HISTORY_LIMIT} stay here.",
+            text=f"▶ plays the clip in the AI voice. Click the text to copy it.",
             font=ctk.CTkFont(family="Segoe UI", size=9),
             text_color=MUTED,
             anchor="w",
@@ -1491,6 +1495,8 @@ class VoxLocalApp(ctk.CTk):
                     self._finish(payload)
                 elif kind == "tray_open":
                     self._restore_from_window()
+                elif kind == "tray_quit":
+                    self._quit_app()
                 elif kind == "notice":
                     if self.mode == "working":
                         self.overlay.show_notice(str(payload))
@@ -2319,6 +2325,7 @@ class VoxLocalApp(ctk.CTk):
     def _render_history(self) -> None:
         for child in self.history_list.winfo_children():
             child.destroy()
+        self._history_play_buttons = []
         self.history_chip.configure(
             text=f"  {len(self._history)}/{HISTORY_LIMIT}  "
         )
@@ -2344,18 +2351,78 @@ class VoxLocalApp(ctk.CTk):
             preview = " ".join(entry.text.split())
             if len(preview) > 52:
                 preview = preview[:49] + "..."
+            playing = (
+                self._clip_play_id is not None
+                and self._clip_play_text == entry.text
+            )
+            row = ctk.CTkFrame(
+                self.history_list, fg_color=CARD_2, corner_radius=8
+            )
+            row.pack(fill="x", pady=1)
+            play_button = ctk.CTkButton(
+                row,
+                text="■" if playing else "▶",
+                width=28,
+                height=24,
+                corner_radius=7,
+                fg_color=ACCENT if playing else "transparent",
+                hover_color=ACCENT_HOVER if playing else BORDER,
+                text_color="#FFFFFF" if playing else TEXT,
+                font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
+                command=lambda value=entry.text: self._play_history(value),
+            )
+            play_button.pack(side="left", padx=(3, 0), pady=3)
             ctk.CTkButton(
-                self.history_list,
+                row,
                 text=f"{stamp}   {preview}",
                 anchor="w",
-                height=28,
-                corner_radius=8,
-                fg_color=CARD_2,
+                height=24,
+                corner_radius=7,
+                fg_color="transparent",
                 hover_color=BORDER,
                 text_color=TEXT,
                 font=ctk.CTkFont(family="Segoe UI", size=10),
                 command=lambda value=entry.text: self._copy_history(value),
-            ).pack(fill="x", pady=1)
+            ).pack(side="left", fill="x", expand=True, padx=(2, 3), pady=3)
+            self._history_play_buttons.append((entry.text, play_button))
+
+    def _clip_play_active(self) -> bool:
+        playing_id = self._clip_play_id
+        if playing_id is None:
+            return False
+        try:
+            history = self.tts.snapshot().get("history", [])
+        except Exception:
+            return False
+        for entry in history:
+            if entry.get("id") == playing_id:
+                return entry.get("status") in ("queued", "speaking")
+        return False
+
+    def _play_history(self, text: str) -> None:
+        """Hear a recent clip in the current AI voice. Press again to stop."""
+        active = self._clip_play_active()
+        same = active and self._clip_play_text == text
+        had_current = self._clip_play_id is not None
+        self._clip_play_id = None
+        self._clip_play_text = ""
+        if had_current:
+            try:
+                self.tts.stop()
+            except Exception:
+                pass
+        if same:
+            self._render_history()
+            return
+        try:
+            self._clip_play_id = self.tts.speak(text, source="you")
+            self._clip_play_text = text
+        except Exception as exc:
+            logger.warning("Could not play the clip: %s", exc)
+            self._clip_play_id = None
+            self._clip_play_text = ""
+            self._flash_status("Play failed", "error", 1600)
+        self._render_history()
 
     def _copy_history(self, text: str) -> None:
         if set_clipboard_text(text):
@@ -2505,6 +2572,22 @@ class VoxLocalApp(ctk.CTk):
             logger.exception("Could not read voice state")
             self.after(300, self._poll_tts)
             return
+        if self._clip_play_id is not None:
+            clip_entry = next(
+                (
+                    item
+                    for item in snap["history"]
+                    if item.get("id") == self._clip_play_id
+                ),
+                None,
+            )
+            if clip_entry is None or clip_entry.get("status") not in (
+                "queued",
+                "speaking",
+            ):
+                self._clip_play_id = None
+                self._clip_play_text = ""
+                self._render_history()
         state = snap["engine_state"]
         if state == "error":
             self.voice_chip.configure(

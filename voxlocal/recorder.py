@@ -14,21 +14,18 @@ logger = logging.getLogger(__name__)
 
 TARGET_RATE = 16000
 # A Bluetooth headset switches to hands-free mode when the microphone opens.
-# On Windows the stream is only reliable when the system waits for that link
-# before the open returns: audio starts at once (about 0.05 s) and keeps
-# flowing. A stream that starts late (0.8 s or more) delivers a little audio
-# and then stalls after a few seconds. So accept a stream only when audio
-# starts at once and flows at a normal speed; if not, open it again now that
-# the link is up.
-FIRST_AUDIO_OK_SECONDS = 0.45
+# On Windows the first audio can take a second or two to arrive while the
+# link comes up. Accept a stream once audio flows at a normal speed; if the
+# flow is slow, open it once more now that the link is up.
 CHECK_AUDIO_SECONDS = 0.4
 CHECK_MAX_SECONDS = 0.65
 FIRST_AUDIO_TIMEOUT = 4.0
-OPEN_ATTEMPTS = 3
-# While recording, reopen the stream if audio falls this far behind.
+OPEN_ATTEMPTS = 2
+# While recording, reopen the stream once if audio still stalls. More tries
+# would only switch the headset between its stereo and hands-free modes again.
 MONITOR_WINDOW_SECONDS = 2.5
 MONITOR_MIN_RATE = 0.7
-MONITOR_MAX_REOPENS = 4
+MONITOR_MAX_REOPENS = 2
 # PortAudio can take a long time to stop a Bluetooth headset. Give the last
 # buffered words this long to arrive, then let the device close in the
 # background so the app stays responsive.
@@ -104,6 +101,8 @@ class Recorder:
         self._state: dict | None = None
         self._channels = 1
         self._rate = TARGET_RATE
+        self._out_stream = None
+        self._out_stop: threading.Event | None = None
         self._lock = threading.Lock()
         self._session = 0
         self._wall_start = 0.0
@@ -276,9 +275,8 @@ class Recorder:
             share = min(
                 100, int(round(100.0 * CHECK_AUDIO_SECONDS / max(flow, 0.001)))
             )
-            on_time = first_delay <= FIRST_AUDIO_OK_SECONDS
             steady = flow <= CHECK_MAX_SECONDS
-            if (on_time and steady) or attempt == OPEN_ATTEMPTS:
+            if steady or attempt == OPEN_ATTEMPTS:
                 logger.info(
                     "Microphone open %d [%s, %d Hz]: first audio %.2fs after start, %d%% real time.",
                     attempt,
@@ -345,6 +343,69 @@ class Recorder:
         self._refresh_audio()
         return self._open_fresh(before)
 
+    def _start_silent_playback(self) -> None:
+        """Play silence while recording to keep the Bluetooth mic link open.
+
+        On Windows the AirPods hands-free link stops sending microphone audio
+        after a few seconds unless something also plays to the AirPods. A
+        silent output stream keeps the link open for the whole recording.
+        """
+        self._stop_silent_playback()
+        try:
+            device = sd.query_devices(kind="output")
+            rate = int(round(float(device["default_samplerate"]))) or 48000
+            name = str(device["name"])
+        except Exception as exc:
+            logger.info("Silent playback not started: %s", exc)
+            return
+        stream = None
+        try:
+            stream = sd.OutputStream(
+                samplerate=rate, channels=1, dtype="float32", latency="high"
+            )
+            stream.start()
+        except Exception as exc:
+            if stream is not None:
+                _close_stream(stream)
+            logger.info("Silent playback not started: %s", exc)
+            return
+        stop = threading.Event()
+        with self._lock:
+            self._out_stream = stream
+            self._out_stop = stop
+        block = max(1, int(rate * 0.05))
+        silence = np.zeros((block, 1), dtype=np.float32)
+
+        def feed() -> None:
+            try:
+                while not stop.is_set():
+                    stream.write(silence)
+            except Exception:
+                pass
+
+        threading.Thread(target=feed, daemon=True, name="VoxLocal-MicKeepAlive").start()
+        logger.info("Silent playback on [%s, %d Hz] to keep the mic link open.", name, rate)
+
+    def _stop_silent_playback(self) -> None:
+        with self._lock:
+            stream, self._out_stream = self._out_stream, None
+            stop, self._out_stop = self._out_stop, None
+        if stop is not None:
+            stop.set()
+        if stream is None:
+            return
+
+        def close_output() -> None:
+            try:
+                stream.abort()
+            except Exception:
+                pass
+            _close_stream(stream)
+
+        threading.Thread(
+            target=close_output, daemon=True, name="VoxLocal-MicClose"
+        ).start()
+
     def start(self) -> None:
         self.cancel()
         stream, state, sink, rate, channels, name = self._open_with_retry()
@@ -359,6 +420,7 @@ class Recorder:
             self._session += 1
             session = self._session
         self.device_name = name
+        self._start_silent_playback()
         now = time.monotonic()
         # The audio already in the buffer counts as recording time.
         self.started_at = now - buffered / float(rate)
@@ -451,6 +513,7 @@ class Recorder:
             self._session += 1
         if stream is None or sink is None:
             raise RecorderError("The microphone is not recording.")
+        self._stop_silent_playback()
         wall = time.monotonic() - self._wall_start if self._wall_start else 0.0
         self.started_at = 0.0
         self.level = 0.0
@@ -499,6 +562,7 @@ class Recorder:
             self._sink = None
             self._state = None
             self._session += 1
+        self._stop_silent_playback()
         self.started_at = 0.0
         self.level = 0.0
         if stream is not None:

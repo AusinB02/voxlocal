@@ -13,11 +13,18 @@ import sounddevice as sd
 logger = logging.getLogger(__name__)
 
 TARGET_RATE = 16000
-# A Bluetooth headset can take a second or more to start sending sound after
-# the stream opens. Wait until this much audio is safely in before listening
-# starts, so the first words are not lost.
-START_PRIME_SECONDS = 0.4
-START_TIMEOUT_SECONDS = 3.0
+# A Bluetooth headset switches to hands-free mode when the microphone opens.
+# On Windows that switch can be slow, and a stream opened before the link is
+# ready can deliver only a third of the audio. Check that audio really flows
+# at a normal speed; if not, open the stream again now that the link is up.
+CHECK_AUDIO_SECONDS = 0.4
+CHECK_MAX_SECONDS = 0.65
+FIRST_AUDIO_TIMEOUT = 4.0
+OPEN_ATTEMPTS = 3
+# While recording, reopen the stream if audio falls this far behind.
+MONITOR_WINDOW_SECONDS = 2.5
+MONITOR_MIN_RATE = 0.7
+MONITOR_MAX_REOPENS = 4
 # PortAudio can take a long time to stop a Bluetooth headset. Give the last
 # buffered words this long to arrive, then let the device close in the
 # background so the app stays responsive.
@@ -68,9 +75,13 @@ class Recording:
 class Recorder:
     def __init__(self) -> None:
         self._stream: sd.InputStream | None = None
-        self._sink: list[np.ndarray] = []
+        self._sink: list[np.ndarray] | None = None
+        self._state: dict | None = None
+        self._channels = 1
         self._rate = TARGET_RATE
         self._lock = threading.Lock()
+        self._session = 0
+        self._wall_start = 0.0
         self.level = 0.0
         self.started_at = 0.0
         self.device_name = ""
@@ -81,29 +92,27 @@ class Recorder:
             return 0.0
         return max(0.0, time.monotonic() - self.started_at)
 
-    def _make_callback(
-        self,
-        sink: list[np.ndarray],
-        ready: threading.Event | None = None,
-        prime_frames: int = 0,
-    ):
-        """Each stream writes to its own list, so late audio never mixes in."""
+    def _make_callback(self, sink: list[np.ndarray], state: dict):
+        """Each stream writes to its own state, so late audio never mixes in."""
         warned: set[str] = set()
-        received = 0
+        check_frames = state["check_frames"]
 
         def callback(indata, frames, time_info, status) -> None:
-            nonlocal received
             if status and str(status) not in warned:
                 warned.add(str(status))
                 logger.warning("Microphone reported: %s", status)
             if indata.size == 0:
                 return
             samples = indata.mean(axis=1) if indata.ndim > 1 else indata[:, 0]
+            now = time.monotonic()
             with self._lock:
                 sink.append(samples.copy())
-            received += frames
-            if ready is not None and received >= prime_frames:
-                ready.set()
+                state["frames"] += frames
+                if state["first"] is None:
+                    state["first"] = now
+                ready = state["ready"]
+                if ready is not None and state["frames"] >= check_frames:
+                    ready.set()
             rms = float(np.sqrt(np.mean(np.square(samples))))
             target = min(1.0, rms * 14.0)
             self.level = self.level * 0.65 + target * 0.35
@@ -123,6 +132,63 @@ class Recorder:
         ).start()
         return closed
 
+    def _open_verified(
+        self, rate: int, channels: int, before: list[np.ndarray] | None = None
+    ) -> tuple[sd.InputStream, dict, list[np.ndarray]]:
+        """Open the mic and make sure audio arrives at a normal pace.
+
+        If the first stream is slow (a Bluetooth headset that has not finished
+        switching to its microphone yet), close it and open a new one. Each
+        try has its own buffer, so audio from a rejected stream is dropped.
+        """
+        check_frames = max(1, int(rate * CHECK_AUDIO_SECONDS))
+        for attempt in range(1, OPEN_ATTEMPTS + 1):
+            sink = list(before) if before else []
+            state = {
+                "frames": 0,
+                "first": None,
+                "ready": threading.Event(),
+                "check_frames": check_frames,
+            }
+            stream = None
+            try:
+                stream = sd.InputStream(
+                    samplerate=rate,
+                    channels=channels,
+                    dtype="float32",
+                    callback=self._make_callback(sink, state),
+                    blocksize=0,
+                )
+                stream.start()
+            except Exception as exc:
+                if stream is not None:
+                    self._close_in_background(stream)
+                raise RecorderError(str(exc)) from exc
+            started = time.monotonic()
+            ready = state["ready"].wait(FIRST_AUDIO_TIMEOUT + CHECK_MAX_SECONDS)
+            if not ready:
+                self._close_in_background(stream)
+                raise RecorderError("The microphone did not start.")
+            flow = time.monotonic() - state["first"]
+            first_delay = state["first"] - started
+            share = int(round(100.0 * CHECK_AUDIO_SECONDS / max(flow, 0.001)))
+            if flow <= CHECK_MAX_SECONDS or attempt == OPEN_ATTEMPTS:
+                logger.info(
+                    "Microphone open %d: first audio %.2fs after start, %d%% real time.",
+                    attempt,
+                    first_delay,
+                    min(share, 100),
+                )
+                return stream, state, sink
+            self._close_in_background(stream)
+            logger.warning(
+                "Microphone open %d: first audio %.2fs after start, only %d%% real time. Reopening.",
+                attempt,
+                first_delay,
+                share,
+            )
+        raise RecorderError("The microphone did not start.")
+
     def start(self) -> None:
         self.cancel()
         try:
@@ -141,47 +207,112 @@ class Recorder:
             except Exception as exc:
                 errors.append(str(exc))
                 continue
-            sink: list[np.ndarray] = []
-            ready = threading.Event()
-            prime_frames = max(1, int(rate * START_PRIME_SECONDS))
-            stream = None
             try:
-                stream = sd.InputStream(
-                    samplerate=rate,
-                    channels=channels,
-                    dtype="float32",
-                    callback=self._make_callback(sink, ready, prime_frames),
-                    blocksize=0,
-                )
-                stream.start()
-                if not ready.wait(START_TIMEOUT_SECONDS):
-                    raise RecorderError("The microphone did not start.")
-            except Exception as exc:
-                if stream is not None:
-                    self._close_in_background(stream)
+                stream, state, sink = self._open_verified(rate, channels)
+            except RecorderError as exc:
                 errors.append(str(exc))
                 continue
             with self._lock:
-                self._sink = sink
                 buffered = sum(chunk.size for chunk in sink)
-            self._stream = stream
-            self._rate = rate
-            self.level = 0.0
+                self._sink = sink
+                self._state = state
+                self._stream = stream
+                self._channels = channels
+                self._rate = rate
+                self.level = 0.0
+                self._session += 1
+                session = self._session
+            now = time.monotonic()
             # The audio already in the buffer counts as recording time.
-            self.started_at = time.monotonic() - buffered / float(rate)
+            self.started_at = now - buffered / float(rate)
+            self._wall_start = now
+            threading.Thread(
+                target=self._monitor,
+                args=(session,),
+                daemon=True,
+                name="VoxLocal-MicMonitor",
+            ).start()
             return
 
         raise RecorderError(
             "Could not open the microphone. Check Windows sound settings."
-            + (f" ({errors[-1]})" if errors else "")
+            + (f" ({errors[0]})" if errors else "")
         )
 
-    def stop(self) -> Recording:
-        stream, self._stream = self._stream, None
-        if stream is None:
-            raise RecorderError("The microphone is not recording.")
+    def _monitor(self, session: int) -> None:
+        """Reopen the microphone if audio stops flowing at the normal pace."""
         with self._lock:
-            sink, self._sink = self._sink, []
+            state = self._state
+            frames_base = state["frames"] if state else 0
+        t_base = time.monotonic()
+        reopens = 0
+        while True:
+            time.sleep(0.4)
+            now = time.monotonic()
+            with self._lock:
+                if session != self._session or self._stream is None:
+                    return
+                state = self._state
+                rate = self._rate
+                frames = state["frames"] if state else 0
+            elapsed = now - t_base
+            if elapsed < MONITOR_WINDOW_SECONDS:
+                continue
+            got = (frames - frames_base) / float(rate)
+            if got >= elapsed * MONITOR_MIN_RATE:
+                t_base, frames_base = now, frames
+                continue
+            if reopens >= MONITOR_MAX_REOPENS:
+                logger.warning("Microphone audio stays slow. Stopping recovery.")
+                return
+            reopens += 1
+            logger.warning(
+                "Microphone audio stalled: %.1fs in %.1fs. Reopening.",
+                got,
+                elapsed,
+            )
+            self._reopen(session)
+            with self._lock:
+                state = self._state
+                frames_base = state["frames"] if state else 0
+            t_base = time.monotonic()
+
+    def _reopen(self, session: int) -> None:
+        with self._lock:
+            if session != self._session or self._sink is None:
+                return
+            before = list(self._sink)
+            rate = self._rate
+            channels = self._channels
+        try:
+            stream, state, sink = self._open_verified(rate, channels, before)
+        except Exception as exc:
+            logger.warning("Could not reopen the microphone: %s", exc)
+            return
+        with self._lock:
+            if session != self._session or self._stream is None:
+                old = None
+                stale = stream
+            else:
+                old = self._stream
+                stale = None
+                self._stream = stream
+                self._state = state
+                self._sink = sink
+        if old is not None:
+            self._close_in_background(old)
+        if stale is not None:
+            self._close_in_background(stale)
+
+    def stop(self) -> Recording:
+        with self._lock:
+            stream, self._stream = self._stream, None
+            sink, self._sink = self._sink, None
+            self._state = None
+            self._session += 1
+        if stream is None or sink is None:
+            raise RecorderError("The microphone is not recording.")
+        wall = time.monotonic() - self._wall_start if self._wall_start else 0.0
         self.started_at = 0.0
         self.level = 0.0
 
@@ -217,12 +348,18 @@ class Recorder:
             audio = np.interp(target_positions, source_positions, audio).astype(np.float32)
 
         duration = audio.size / float(TARGET_RATE)
+        if wall >= 3.0 and duration < wall * 0.85:
+            logger.warning(
+                "Only %.1fs of audio in %.1fs of recording.", duration, wall
+            )
         return Recording(audio=audio, duration=duration, device=self.device_name, peak=peak)
 
     def cancel(self) -> None:
-        stream, self._stream = self._stream, None
         with self._lock:
-            self._sink = []
+            stream, self._stream = self._stream, None
+            self._sink = None
+            self._state = None
+            self._session += 1
         self.started_at = 0.0
         self.level = 0.0
         if stream is not None:

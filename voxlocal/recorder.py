@@ -14,9 +14,13 @@ logger = logging.getLogger(__name__)
 
 TARGET_RATE = 16000
 # A Bluetooth headset switches to hands-free mode when the microphone opens.
-# On Windows that switch can be slow, and a stream opened before the link is
-# ready can deliver only a third of the audio. Check that audio really flows
-# at a normal speed; if not, open the stream again now that the link is up.
+# On Windows the stream is only reliable when the system waits for that link
+# before the open returns: audio starts at once (about 0.05 s) and keeps
+# flowing. A stream that starts late (0.8 s or more) delivers a little audio
+# and then stalls after a few seconds. So accept a stream only when audio
+# starts at once and flows at a normal speed; if not, open it again now that
+# the link is up.
+FIRST_AUDIO_OK_SECONDS = 0.45
 CHECK_AUDIO_SECONDS = 0.4
 CHECK_MAX_SECONDS = 0.65
 FIRST_AUDIO_TIMEOUT = 4.0
@@ -29,6 +33,23 @@ MONITOR_MAX_REOPENS = 4
 # buffered words this long to arrive, then let the device close in the
 # background so the app stays responsive.
 STOP_DRAIN_SECONDS = 0.6
+# Errors that mean PortAudio's device list no longer matches Windows.
+_STALE_HINTS = (
+    "invalid device",
+    "out of range",
+    "device unavailable",
+    "no device",
+    "no microphone",
+    "error querying device",
+    "unanticipated host error",
+    "not found",
+)
+_PORTAUDIO_LOCK = threading.Lock()
+
+
+def _is_stale_device_error(text: str) -> bool:
+    low = str(text).lower()
+    return any(hint in low for hint in _STALE_HINTS)
 
 
 def _close_stream(stream) -> None:
@@ -83,7 +104,6 @@ class Recorder:
         self._state: dict | None = None
         self._channels = 1
         self._rate = TARGET_RATE
-        self._device_index: int | None = None
         self._lock = threading.Lock()
         self._session = 0
         self._wall_start = 0.0
@@ -153,8 +173,8 @@ class Recorder:
         """Return the input devices to try, best first.
 
         Prefer the Windows WASAPI copy of the default microphone. That is the
-        path browsers and AI apps use. MME streams on AirPods can start fine
-        and then stop sending audio after a few seconds.
+        path browsers and AI apps use. This runs for every open, because
+        PortAudio renumbers its devices when a Bluetooth headset changes mode.
         """
         try:
             default = sd.query_devices(kind="input")
@@ -192,6 +212,22 @@ class Recorder:
         candidates.append((None, default_rate, default_name))
         return candidates
 
+    @staticmethod
+    def _refresh_audio() -> None:
+        """Let PortAudio read the Windows device list again after a change."""
+        with _PORTAUDIO_LOCK:
+            try:
+                sd._terminate()
+            except Exception:
+                pass
+            for _ in range(2):
+                try:
+                    sd._initialize()
+                    return
+                except Exception:
+                    continue
+            logger.warning("Could not refresh the audio device list.")
+
     def _open_verified(
         self,
         device: int | None,
@@ -199,11 +235,11 @@ class Recorder:
         channels: int,
         before: list[np.ndarray] | None = None,
     ) -> tuple[sd.InputStream, dict, list[np.ndarray]]:
-        """Open the mic and make sure audio arrives at a normal pace.
+        """Open the mic and make sure audio starts at once and keeps flowing.
 
-        If the first stream is slow (a Bluetooth headset that has not finished
-        switching to its microphone yet), close it and open a new one. Each
-        try has its own buffer, so audio from a rejected stream is dropped.
+        A Bluetooth stream that starts late stalls after a few seconds, so it
+        is closed and opened again. Each try has its own buffer, so audio from
+        a rejected stream is dropped.
         """
         check_frames = max(1, int(rate * CHECK_AUDIO_SECONDS))
         label = self._device_label(device)
@@ -237,20 +273,24 @@ class Recorder:
                 raise RecorderError("The microphone did not start.")
             flow = time.monotonic() - state["first"]
             first_delay = state["first"] - started
-            share = int(round(100.0 * CHECK_AUDIO_SECONDS / max(flow, 0.001)))
-            if flow <= CHECK_MAX_SECONDS or attempt == OPEN_ATTEMPTS:
+            share = min(
+                100, int(round(100.0 * CHECK_AUDIO_SECONDS / max(flow, 0.001)))
+            )
+            on_time = first_delay <= FIRST_AUDIO_OK_SECONDS
+            steady = flow <= CHECK_MAX_SECONDS
+            if (on_time and steady) or attempt == OPEN_ATTEMPTS:
                 logger.info(
                     "Microphone open %d [%s, %d Hz]: first audio %.2fs after start, %d%% real time.",
                     attempt,
                     label,
                     rate,
                     first_delay,
-                    min(share, 100),
+                    share,
                 )
                 return stream, state, sink
             self._close_in_background(stream)
             logger.warning(
-                "Microphone open %d [%s, %d Hz]: first audio %.2fs after start, only %d%% real time. Reopening.",
+                "Microphone open %d [%s, %d Hz]: first audio %.2fs after start, %d%% real time. Reopening.",
                 attempt,
                 label,
                 rate,
@@ -259,10 +299,14 @@ class Recorder:
             )
         raise RecorderError("The microphone did not start.")
 
-    def start(self) -> None:
-        self.cancel()
-        errors: list[str] = []
+    def _open_fresh(
+        self, before: list[np.ndarray] | None = None
+    ) -> tuple[sd.InputStream, dict, list[np.ndarray], int, int, str]:
+        """Resolve the microphone again and open it.
 
+        Returns stream, state, sink, rate, channels and device name.
+        """
+        errors: list[str] = []
         for device, rate, name in self._resolve_input():
             for channels in (1, 2):
                 try:
@@ -276,38 +320,55 @@ class Recorder:
                     errors.append(str(exc))
                     continue
                 try:
-                    stream, state, sink = self._open_verified(device, rate, channels)
+                    stream, state, sink = self._open_verified(device, rate, channels, before)
                 except RecorderError as exc:
                     errors.append(str(exc))
                     continue
-                with self._lock:
-                    buffered = sum(chunk.size for chunk in sink)
-                    self._sink = sink
-                    self._state = state
-                    self._stream = stream
-                    self._channels = channels
-                    self._rate = rate
-                    self._device_index = device
-                    self.level = 0.0
-                    self._session += 1
-                    session = self._session
-                self.device_name = name
-                now = time.monotonic()
-                # The audio already in the buffer counts as recording time.
-                self.started_at = now - buffered / float(rate)
-                self._wall_start = now
-                threading.Thread(
-                    target=self._monitor,
-                    args=(session,),
-                    daemon=True,
-                    name="VoxLocal-MicMonitor",
-                ).start()
-                return
-
+                return stream, state, sink, rate, channels, name
+        stale = [e for e in errors if _is_stale_device_error(e)]
+        detail = (stale or errors or [""])[0]
         raise RecorderError(
             "Could not open the microphone. Check Windows sound settings."
-            + (f" ({errors[0]})" if errors else "")
+            + (f" ({detail})" if detail else "")
         )
+
+    def _open_with_retry(
+        self, before: list[np.ndarray] | None = None
+    ) -> tuple[sd.InputStream, dict, list[np.ndarray], int, int, str]:
+        """Open the mic. If the device list is out of date, refresh it once."""
+        try:
+            return self._open_fresh(before)
+        except RecorderError as exc:
+            if not _is_stale_device_error(str(exc)):
+                raise
+        logger.info("Audio devices changed. Refreshing the device list.")
+        self._refresh_audio()
+        return self._open_fresh(before)
+
+    def start(self) -> None:
+        self.cancel()
+        stream, state, sink, rate, channels, name = self._open_with_retry()
+        with self._lock:
+            buffered = sum(chunk.size for chunk in sink)
+            self._sink = sink
+            self._state = state
+            self._stream = stream
+            self._channels = channels
+            self._rate = rate
+            self.level = 0.0
+            self._session += 1
+            session = self._session
+        self.device_name = name
+        now = time.monotonic()
+        # The audio already in the buffer counts as recording time.
+        self.started_at = now - buffered / float(rate)
+        self._wall_start = now
+        threading.Thread(
+            target=self._monitor,
+            args=(session,),
+            daemon=True,
+            name="VoxLocal-MicMonitor",
+        ).start()
 
     def _monitor(self, session: int) -> None:
         """Reopen the microphone if audio stops flowing at the normal pace."""
@@ -348,30 +409,37 @@ class Recorder:
             t_base = time.monotonic()
 
     def _reopen(self, session: int) -> None:
+        """Close the stalled stream, then open the microphone again.
+
+        The device is resolved again by name, because PortAudio renumbers its
+        devices when the Bluetooth headset changes mode.
+        """
         with self._lock:
-            if session != self._session or self._sink is None:
+            if session != self._session or self._stream is None or self._sink is None:
                 return
+            old = self._stream
             before = list(self._sink)
-            rate = self._rate
-            channels = self._channels
-            device = self._device_index
+        closed = self._close_in_background(old)
+        closed.wait(STOP_DRAIN_SECONDS)
+        with self._lock:
+            if session != self._session or self._stream is not old:
+                return
         try:
-            stream, state, sink = self._open_verified(device, rate, channels, before)
+            stream, state, sink, rate, channels, name = self._open_with_retry(before)
         except Exception as exc:
             logger.warning("Could not reopen the microphone: %s", exc)
             return
         with self._lock:
-            if session != self._session or self._stream is None:
-                old = None
+            if session != self._session or self._stream is not old:
                 stale = stream
             else:
-                old = self._stream
                 stale = None
                 self._stream = stream
                 self._state = state
                 self._sink = sink
-        if old is not None:
-            self._close_in_background(old)
+                self._rate = rate
+                self._channels = channels
+                self.device_name = name
         if stale is not None:
             self._close_in_background(stale)
 

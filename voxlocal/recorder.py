@@ -64,6 +64,10 @@ class RecorderError(RuntimeError):
     pass
 
 
+def _device_key(name: str) -> str:
+    return " ".join(str(name).lower().split())
+
+
 @dataclass
 class Recording:
     audio: np.ndarray
@@ -79,6 +83,7 @@ class Recorder:
         self._state: dict | None = None
         self._channels = 1
         self._rate = TARGET_RATE
+        self._device_index: int | None = None
         self._lock = threading.Lock()
         self._session = 0
         self._wall_start = 0.0
@@ -132,8 +137,67 @@ class Recorder:
         ).start()
         return closed
 
+    def _device_label(self, device) -> str:
+        try:
+            info = (
+                sd.query_devices(device)
+                if device is not None
+                else sd.query_devices(kind="input")
+            )
+            api = sd.query_hostapis(info["hostapi"])["name"]
+            return f"{api}: {info['name']}"
+        except Exception:
+            return "microphone"
+
+    def _resolve_input(self) -> list[tuple[int | None, int, str]]:
+        """Return the input devices to try, best first.
+
+        Prefer the Windows WASAPI copy of the default microphone. That is the
+        path browsers and AI apps use. MME streams on AirPods can start fine
+        and then stop sending audio after a few seconds.
+        """
+        try:
+            default = sd.query_devices(kind="input")
+        except Exception as exc:
+            raise RecorderError(f"No microphone found. {exc}") from exc
+        default_rate = int(round(float(default["default_samplerate"]))) or 48000
+        default_name = str(default["name"])
+        candidates: list[tuple[int | None, int, str]] = []
+        key = _device_key(default_name)
+        try:
+            hostapis = list(sd.query_hostapis())
+        except Exception:
+            hostapis = []
+        for api in hostapis:
+            if "WASAPI" not in str(api.get("name", "")):
+                continue
+            indices = list(api.get("devices") or [])
+            preferred = api.get("default_input_device", -1)
+            ordered = ([preferred] if preferred in indices else []) + [
+                index for index in indices if index != preferred
+            ]
+            for index in ordered:
+                try:
+                    info = sd.query_devices(index)
+                except Exception:
+                    continue
+                if info.get("max_input_channels", 0) <= 0:
+                    continue
+                if _device_key(str(info["name"])) != key:
+                    continue
+                rate = int(round(float(info["default_samplerate"]))) or default_rate
+                candidates.append((int(index), rate, str(info["name"])))
+                break
+            break
+        candidates.append((None, default_rate, default_name))
+        return candidates
+
     def _open_verified(
-        self, rate: int, channels: int, before: list[np.ndarray] | None = None
+        self,
+        device: int | None,
+        rate: int,
+        channels: int,
+        before: list[np.ndarray] | None = None,
     ) -> tuple[sd.InputStream, dict, list[np.ndarray]]:
         """Open the mic and make sure audio arrives at a normal pace.
 
@@ -142,6 +206,7 @@ class Recorder:
         try has its own buffer, so audio from a rejected stream is dropped.
         """
         check_frames = max(1, int(rate * CHECK_AUDIO_SECONDS))
+        label = self._device_label(device)
         for attempt in range(1, OPEN_ATTEMPTS + 1):
             sink = list(before) if before else []
             state = {
@@ -153,6 +218,7 @@ class Recorder:
             stream = None
             try:
                 stream = sd.InputStream(
+                    device=device,
                     samplerate=rate,
                     channels=channels,
                     dtype="float32",
@@ -174,16 +240,20 @@ class Recorder:
             share = int(round(100.0 * CHECK_AUDIO_SECONDS / max(flow, 0.001)))
             if flow <= CHECK_MAX_SECONDS or attempt == OPEN_ATTEMPTS:
                 logger.info(
-                    "Microphone open %d: first audio %.2fs after start, %d%% real time.",
+                    "Microphone open %d [%s, %d Hz]: first audio %.2fs after start, %d%% real time.",
                     attempt,
+                    label,
+                    rate,
                     first_delay,
                     min(share, 100),
                 )
                 return stream, state, sink
             self._close_in_background(stream)
             logger.warning(
-                "Microphone open %d: first audio %.2fs after start, only %d%% real time. Reopening.",
+                "Microphone open %d [%s, %d Hz]: first audio %.2fs after start, only %d%% real time. Reopening.",
                 attempt,
+                label,
+                rate,
                 first_delay,
                 share,
             )
@@ -191,48 +261,48 @@ class Recorder:
 
     def start(self) -> None:
         self.cancel()
-        try:
-            device = sd.query_devices(kind="input")
-        except Exception as exc:
-            raise RecorderError(f"No microphone found. {exc}") from exc
-        rate = int(round(float(device["default_samplerate"]))) or 48000
-        self.device_name = str(device["name"])
         errors: list[str] = []
 
-        for channels in (1, 2):
-            try:
-                sd.check_input_settings(
-                    device=None, samplerate=rate, channels=channels, dtype="float32"
-                )
-            except Exception as exc:
-                errors.append(str(exc))
-                continue
-            try:
-                stream, state, sink = self._open_verified(rate, channels)
-            except RecorderError as exc:
-                errors.append(str(exc))
-                continue
-            with self._lock:
-                buffered = sum(chunk.size for chunk in sink)
-                self._sink = sink
-                self._state = state
-                self._stream = stream
-                self._channels = channels
-                self._rate = rate
-                self.level = 0.0
-                self._session += 1
-                session = self._session
-            now = time.monotonic()
-            # The audio already in the buffer counts as recording time.
-            self.started_at = now - buffered / float(rate)
-            self._wall_start = now
-            threading.Thread(
-                target=self._monitor,
-                args=(session,),
-                daemon=True,
-                name="VoxLocal-MicMonitor",
-            ).start()
-            return
+        for device, rate, name in self._resolve_input():
+            for channels in (1, 2):
+                try:
+                    sd.check_input_settings(
+                        device=device,
+                        samplerate=rate,
+                        channels=channels,
+                        dtype="float32",
+                    )
+                except Exception as exc:
+                    errors.append(str(exc))
+                    continue
+                try:
+                    stream, state, sink = self._open_verified(device, rate, channels)
+                except RecorderError as exc:
+                    errors.append(str(exc))
+                    continue
+                with self._lock:
+                    buffered = sum(chunk.size for chunk in sink)
+                    self._sink = sink
+                    self._state = state
+                    self._stream = stream
+                    self._channels = channels
+                    self._rate = rate
+                    self._device_index = device
+                    self.level = 0.0
+                    self._session += 1
+                    session = self._session
+                self.device_name = name
+                now = time.monotonic()
+                # The audio already in the buffer counts as recording time.
+                self.started_at = now - buffered / float(rate)
+                self._wall_start = now
+                threading.Thread(
+                    target=self._monitor,
+                    args=(session,),
+                    daemon=True,
+                    name="VoxLocal-MicMonitor",
+                ).start()
+                return
 
         raise RecorderError(
             "Could not open the microphone. Check Windows sound settings."
@@ -284,8 +354,9 @@ class Recorder:
             before = list(self._sink)
             rate = self._rate
             channels = self._channels
+            device = self._device_index
         try:
-            stream, state, sink = self._open_verified(rate, channels, before)
+            stream, state, sink = self._open_verified(device, rate, channels, before)
         except Exception as exc:
             logger.warning("Could not reopen the microphone: %s", exc)
             return

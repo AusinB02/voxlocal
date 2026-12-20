@@ -1,26 +1,40 @@
 # VoxLocal
 
-One local voice for your AI. VoxLocal is a native Windows app that turns your voice into
-text in the AI chat you use, and speaks your AI agents' updates and replies out loud. All
-speech stays on your own computer: no cloud, no API keys, no Electron.
+One local voice for your AI. VoxLocal is a free and open-source Windows app that turns
+your voice into text in the AI chat you use, and speaks your AI agents' updates and replies
+out loud. All speech stays on your own computer: no cloud, no API keys, no Electron.
 
-VoxLocal merges the two older apps into one: **VoicePaste 2.0** (speech to text) and
-**Local Voice** (text to speech). Their repositories stay online as legacy versions:
-[FaZeBuns/voicepaste](https://github.com/FaZeBuns/voicepaste) and
-[FaZeBuns/voicelocal](https://github.com/FaZeBuns/voicelocal).
+VoxLocal is licensed under the [MIT License](LICENSE). It combines two older apps,
+VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 
 Download the latest Windows build from the
 [Releases](https://github.com/FaZeBuns/voxlocal/releases) page.
 
+## What's new in 1.2.5
+
+- **AirPods and Bluetooth headsets:** long recordings with nothing else playing no longer
+  lose words or cut off. While you record, VoxLocal plays silence to the default output.
+  This keeps the Windows hands-free link to the headset open, so the microphone does not
+  stall after 2 to 3 seconds.
+- A microphone stream that takes a long time to send its first audio is now accepted
+  instead of reopened.
+- Recovery is limited to two reopen attempts, so the headset stops switching back and
+  forth between high quality stereo and low quality hands-free mode.
+
+See the [Releases](https://github.com/FaZeBuns/voxlocal/releases) page for all versions.
+
 ## What it does
 
 **Talk to your AI (from VoicePaste 2.0)**
-- Press a hotkey, speak, press again. VoxLocal transcribes your speech on your PC with
-  Whisper and pastes the text into the open AI chat.
+- Press a hotkey, speak, press again. The default talk hotkey is `Ctrl+Alt+Space`.
+  VoxLocal transcribes your speech on your PC with Whisper and pastes the text into the
+  open AI chat.
 - Can send with Enter or Ctrl+Enter, add the app name and window title as context, and
-  take pictures while you talk.
+  take a picture of the screen while you talk (`Ctrl+Alt+S` by default). Hotkeys can be
+  changed in the app.
 - Floating mic button and a phone remote on your local network. The iPhone app can send
-  talk, stop, picture and phone microphone audio to the PC.
+  talk, stop, picture and phone microphone audio to the PC. Any phone with a browser can
+  use the web remote.
 
 **Hear your AI answer (from Local Voice)**
 - 54 Kokoro voices in 8 languages, with voice, speed and volume controls.
@@ -61,6 +75,18 @@ Download the latest Windows build from the
 - Internet access on the first run to download the local models (Whisper `base.en`, about
   141 MB, and the Kokoro voice model, about 330 MB).
 
+## Install on Windows
+
+1. Open the [Releases](https://github.com/FaZeBuns/voxlocal/releases) page and download
+   `VoxLocal-<version>-win64.zip`.
+2. Extract the zip to a folder of your choice, for example `C:\Tools\VoxLocal`.
+3. Run `VoxLocal.exe`. The app is not code-signed, so Windows SmartScreen may show a
+   warning: click **More info**, then **Run anyway**.
+4. On the first run, VoxLocal downloads the two speech models into
+   `%APPDATA%\VoxLocal\models`. This needs internet access once.
+5. Click into the chat you want to talk to, press `Ctrl+Alt+Space`, speak, then press
+   `Ctrl+Alt+Space` again. The text is pasted into the chat.
+
 ## Run from source
 
 ```powershell
@@ -84,14 +110,88 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 The app is written to `dist\VoxLocal\VoxLocal.exe`. `VoxSpeak.exe` (built from `speak.py`)
 and `speak.cmd` sit beside it, so agents can call the bridge without Python.
 
-## Ports
+## AirPods, Bluetooth and other headsets
 
-| Port | Address | Use |
-|------|---------|-----|
-| 8765 | `0.0.0.0` | Phone remote page (same protocol as VoicePaste 2.0) |
-| 8766 | UDP | Phone discovery broadcast (same as VoicePaste 2.0) |
-| 8767 | `127.0.0.1` | Agent bridge (`speak.cmd` and the HTTP API below) |
-| 8768 | `127.0.0.1` | Speech API (`/synth` and OpenAI-compatible `/v1/audio/speech`) |
+VoxLocal works with any microphone that Windows can record from. The microphone is open
+only while you record, and it closes as soon as you stop.
+
+- **USB and 2.4 GHz wireless headsets** (for example the Logitech G733) work as they are.
+  Windows sees them only as a microphone.
+- **Bluetooth headsets** (AirPods, Jabra, Sony, Bose and others) have two modes: high
+  quality stereo for listening, and hands-free mode for the microphone. Windows switches
+  the headset to hands-free while an app has the microphone open, and back to stereo when
+  it closes. Sound is lower quality during hands-free mode. This is normal Windows
+  behavior, and the taskbar may show two entries for the headset because of it.
+
+For Bluetooth headsets, VoxLocal does this while you record (since 1.2.5):
+
+- It opens one microphone stream: the Windows WASAPI copy of the default microphone when
+  one exists, with the Windows MME default as fallback.
+- It plays silence to the default output. A Bluetooth hands-free link stalls after 2 to
+  3 seconds when nothing is playing to the headset; the silent stream keeps the link
+  open, so long recordings keep all of your words.
+- It closes the microphone and the silent stream as soon as you stop, so the headset
+  returns to high quality stereo.
+- If audio still stops in the middle of a recording, it reopens the mic at most two
+  times, and keeps the audio it already has.
+
+Tips for Bluetooth headsets:
+
+- Make the headset both the **default input** and the **default output** device in
+  Windows sound settings.
+- Do not use the headset microphone in another app at the same time (game chat, calls,
+  browser tabs, another dictation tool).
+- If words still drop, open the log at `%APPDATA%\VoxLocal\voxlocal.log`. After each
+  recording it shows lines like:
+
+  ```
+  Microphone open 1 [Windows WASAPI: Headset (AirPods), 16000 Hz]: first audio 0.84s after start, 100% real time.
+  Silent playback on [Headphones (AirPods), 44100 Hz] to keep the mic link open.
+  Recorded 18.5s from Headset (AirPods)
+  ```
+
+  Reopen and stall messages appear there too, so you can see what happened.
+
+## Phone remote (iPhone and Android)
+
+VoxLocal has a phone remote on your local Wi-Fi. In the main window, turn on **Phone
+controls** in the PHONE REMOTE card. The card shows a private link like
+`http://192.168.1.50:8765/?key=...`. The key is random, is created on your PC, and stays
+on your local network. Use the **Copy** button to copy the link.
+
+The phone and the PC must be on the same Wi-Fi network. If Windows Firewall asks, allow
+VoxLocal on private networks.
+
+**Option 1: web remote (nothing to install).** Open the private link in the browser of
+any phone (Safari on iPhone, Chrome on Android). On the iPhone you can tap **Share > Add
+to Home Screen** to keep it as an icon. The page has two buttons:
+
+- **Start talking / Stop talking:** starts and stops recording on the PC, the same as the
+  hotkey.
+- **Take picture:** takes a picture of the PC screen while you talk.
+
+**Option 2: VoicePaste iPhone app.** The app finds your PC on the same Wi-Fi by itself
+(no link to type), shows the same buttons, and adds **Hold to talk on your phone**, which
+records with the iPhone microphone and sends the audio to your PC. The app keeps the
+VoicePaste name and protocol, so an iPhone that already has the VoicePaste app works with
+VoxLocal with no changes. An Android phone can use the web remote above.
+
+### Build and install the iPhone app
+
+The Swift sources are in `ios/VoicePaste` (SwiftUI, iOS 16.5 or later, app id
+`com.fazebuns.voicepaste`). No jailbreak is needed.
+
+1. Build the app binary on a Mac. Use the Theos Makefile in `ios/VoicePaste`, or build the
+   Swift files with `swiftc` and an iPhoneOS SDK.
+2. Run `python tools/make_ios_ipa.py` to make `dist\ios\VoicePaste-unsigned.ipa`.
+3. On the Windows PC, install the Microsoft Store-free iTunes and iCloud from apple.com,
+   restart the PC, and install [Sideloadly](https://sideloadly.io/).
+4. Connect the iPhone, trust the computer, and drag the IPA into Sideloadly. Sign in with
+   your Apple ID and follow the prompts.
+5. On the iPhone, trust the developer in Settings > General > VPN & Device Management,
+   then turn on Developer Mode in Settings > Privacy & Security.
+6. Open the app and allow Local Network and Microphone access. If the app cannot find
+   the PC, tap the gear icon and paste the private link from the PHONE REMOTE card.
 
 ## Connect an AI agent
 
@@ -143,38 +243,42 @@ changes take effect from the next sentence. Settings are saved to `settings.json
 The speech API on `127.0.0.1:8768` has `/health`, `/synth` and the OpenAI-compatible
 `/v1/audio/speech` endpoint (returns WAV audio).
 
-## iPhone app
+## Ports
 
-The Swift sources for the phone app are in `ios/VoicePaste`. Build them with the Theos
-Makefile or with `swiftc` and an iPhoneOS SDK, then run `python tools\make_ios_ipa.py` to
-make `dist\ios\VoicePaste-unsigned.ipa`. The phone app keeps the VoicePaste name and
-protocol, so an iPhone with the VoicePaste app already installed works with VoxLocal with
-no changes. The phone and PC must be on the same local network. To sideload it on a normal
-iPhone:
-
-1. Install the Microsoft Store-free iTunes and iCloud from apple.com, restart the PC, and
-   install [Sideloadly](https://sideloadly.io/).
-2. Connect the iPhone, trust the computer, and drag the IPA into Sideloadly. Sign in with
-   your Apple ID and follow the prompts.
-3. On the iPhone, trust the developer in Settings > General > VPN & Device Management, then
-   turn on Developer Mode in Settings > Privacy & Security.
-4. Open the app, allow Local Network and Microphone, and paste the private link from the
-   PHONE REMOTE card if the phone cannot find the PC by itself.
+| Port | Address | Use |
+|------|---------|-----|
+| 8765 | `0.0.0.0` | Phone remote page (same protocol as VoicePaste 2.0) |
+| 8766 | UDP | Phone discovery broadcast (same as VoicePaste 2.0) |
+| 8767 | `127.0.0.1` | Agent bridge (`speak.cmd` and the HTTP API below) |
+| 8768 | `127.0.0.1` | Speech API (`/synth` and OpenAI-compatible `/v1/audio/speech`) |
 
 ## Privacy
 
 Everything runs on your PC and your local network. Speech is transcribed locally with
-Whisper and spoken locally with Kokoro. No audio or text is sent to a cloud service.
+Whisper and spoken locally with Kokoro. VoxLocal has no analytics and no telemetry, and it
+does not need an account or API keys. It uses the internet only to download the Whisper
+model (from Hugging Face) and the Kokoro voice model (from GitHub) on the first run.
+
 Settings, logs and history stay in `%APPDATA%\VoxLocal`. The phone link uses a random
 local key and only works on your local network. The agent bridge and the speech API
-listen on `127.0.0.1` only.
+listen on `127.0.0.1` only. Delete `%APPDATA%\VoxLocal\settings.json` to reset all
+settings.
 
-## Legacy versions
+## Credits
 
-- **VoicePaste 2.0** (speech to text) - https://github.com/FaZeBuns/voicepaste
-- **Local Voice** (text to speech) - https://github.com/FaZeBuns/voicelocal
+VoxLocal is built on open-source work: [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+and [CTranslate2](https://github.com/OpenNMT/CTranslate2) for speech recognition,
+[kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) for the voice,
+[PortAudio](https://www.portaudio.com/) through
+[python-sounddevice](https://github.com/spatialaudio/python-sounddevice) for audio,
+[CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) for the window, and
+[PyInstaller](https://pyinstaller.org/) for the Windows build.
 
-Both are kept as legacy repos and are replaced by VoxLocal.
+## Contributing
+
+Issues and pull requests are welcome. Keep changes small and test them with the steps in
+this README. Do not change the phone or bridge protocol without a good reason: the
+VoicePaste iPhone app and existing agents depend on it.
 
 ## License
 

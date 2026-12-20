@@ -1,3 +1,3 @@
 """VoxLocal - one local voice for your AI: dictate to it, hear it answer."""
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"

@@ -1558,6 +1558,8 @@ class VoxLocalApp(ctk.CTk):
                     self._phone_audio(str(payload))
                 elif kind == "done":
                     self._finish(payload)
+                elif kind == "too_short":
+                    self._too_short()
                 elif kind == "tray_open":
                     self._restore_from_window()
                 elif kind == "tray_quit":
@@ -1744,10 +1746,19 @@ class VoxLocalApp(ctk.CTk):
     def _start_recording(self) -> None:
         if self.mode != "idle":
             return
+        # Show that the key press worked while the mic gets ready. A Bluetooth
+        # headset takes a moment to start sending sound.
+        self.talk.set_mode("busy")
+        if self.dock is not None:
+            self.dock.set_mode("busy")
+        self.update_idletasks()
         try:
             self.recorder.start()
         except Exception as exc:
             logger.warning("Recording did not start: %s", exc)
+            self.talk.set_mode("idle")
+            if self.dock is not None:
+                self.dock.set_mode("idle")
             self._set_status("Mic error", "error")
             self.overlay.show_error("Microphone problem", str(exc))
             self._hide_overlay_later(2600)
@@ -1968,45 +1979,20 @@ class VoxLocalApp(ctk.CTk):
             except Exception:
                 pass
             self._record_job = None
-        try:
-            recording = self.recorder.stop()
-        except Exception as exc:
-            self.mode = "idle"
-            self.talk.set_mode("idle")
-            if self.dock is not None:
-                self.dock.set_mode("idle")
-            self.hero_title.configure(text="Press to talk")
-            self.hero_sub.configure(text="Press again to send")
-            self._set_status("Ready", "ready")
-            self.overlay.show_error("No audio", str(exc))
-            self._hide_overlay_later(2200)
-            self._reset_hero_after(2200)
-            return
-
         target = self._target_at_start
         screen_context = self._screen_context
         self._screen_context = None
-        self._process_recording(recording, target, screen_context)
+        self._begin_transcribing()
+        # Closing the microphone can hang for many seconds on Bluetooth
+        # headsets. Do it on a worker thread so the app does not freeze.
+        threading.Thread(
+            target=self._finish_capture,
+            args=(target, screen_context),
+            daemon=True,
+            name="VoicePaste-Stop",
+        ).start()
 
-    def _process_recording(
-        self,
-        recording: Recording,
-        target: AppWindow | None,
-        screen_context: ScreenContext | None,
-    ) -> None:
-        if recording.duration < 0.3:
-            self.mode = "idle"
-            self.talk.set_mode("idle")
-            if self.dock is not None:
-                self.dock.set_mode("idle")
-            self.hero_title.configure(text="Too short")
-            self.hero_sub.configure(text="Press, talk, then press again")
-            self._set_status("Ready", "ready")
-            self.overlay.show_error("Too short", "Press and talk, then press again.")
-            self._hide_overlay_later(1800)
-            self._reset_hero_after(1800)
-            return
-
+    def _begin_transcribing(self) -> None:
         self.mode = "working"
         self.talk.set_mode("busy")
         if self.dock is not None:
@@ -2015,6 +2001,43 @@ class VoxLocalApp(ctk.CTk):
         self.hero_sub.configure(text="This runs on your PC")
         self._set_status("Transcribing", "busy")
         self.overlay.show_working()
+
+    def _too_short(self) -> None:
+        self.mode = "idle"
+        self.talk.set_mode("idle")
+        if self.dock is not None:
+            self.dock.set_mode("idle")
+        self.hero_title.configure(text="Too short")
+        self.hero_sub.configure(text="Press, talk, then press again")
+        self._set_status("Ready", "ready")
+        self.overlay.show_error("Too short", "Press and talk, then press again.")
+        self._hide_overlay_later(1800)
+        self._reset_hero_after(1800)
+
+    def _finish_capture(
+        self,
+        target: AppWindow | None,
+        screen_context: ScreenContext | None,
+    ) -> None:
+        """Runs on a worker thread: close the mic, then transcribe."""
+        try:
+            recording = self.recorder.stop()
+        except Exception as exc:
+            logger.warning("Recording did not finish: %s", exc)
+            self.events.put(("done", ("", None, str(exc))))
+            return
+        self._process_recording(recording, target, screen_context)
+
+    def _process_recording(
+        self,
+        recording: Recording,
+        target: AppWindow | None,
+        screen_context: ScreenContext | None,
+    ) -> None:
+        """Runs on a worker thread: transcribe the clip, then deliver it."""
+        if recording.duration < 0.3:
+            self.events.put(("too_short", None))
+            return
         logger.info(
             "Recorded %.1fs from %s", recording.duration, recording.device
         )
@@ -2098,6 +2121,7 @@ class VoxLocalApp(ctk.CTk):
         target = self._pick_start_target()
         self._target = target
         logger.info("Phone recording %.1fs", duration)
+        self._begin_transcribing()
         self._process_recording(recording, target, None)
 
     def _finish(self, payload) -> None:

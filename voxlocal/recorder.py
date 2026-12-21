@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 import wave
@@ -92,6 +93,9 @@ class Recording:
     duration: float
     device: str
     peak: float
+    # How much gain was added to the raw microphone audio, in dB. The mood
+    # reader adds it back so it can tell soft speech from loud speech.
+    level_offset_db: float = 0.0
 
 
 class Recorder:
@@ -538,8 +542,11 @@ class Recorder:
             raise RecorderError("I did not get any audio.")
 
         peak = float(np.max(np.abs(audio)))
+        level_offset_db = 0.0
         if 0.0 < peak < 0.5:
-            audio = audio * (0.7 / peak)
+            gain = 0.7 / peak
+            audio = audio * gain
+            level_offset_db = -20.0 * math.log10(gain)
             peak = 0.7
 
         if self._rate != TARGET_RATE and audio.size:
@@ -554,7 +561,13 @@ class Recorder:
             logger.warning(
                 "Only %.1fs of audio in %.1fs of recording.", duration, wall
             )
-        return Recording(audio=audio, duration=duration, device=self.device_name, peak=peak)
+        return Recording(
+            audio=audio,
+            duration=duration,
+            device=self.device_name,
+            peak=peak,
+            level_offset_db=level_offset_db,
+        )
 
     def cancel(self) -> None:
         with self._lock:

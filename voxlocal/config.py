@@ -81,6 +81,7 @@ class Settings:
     show_dock: bool = True
     start_in_tray: bool = False
     add_context: bool = True
+    emotion_tags: bool = True
     auto_start_shot: bool = False
     talk_modifiers: int = DEFAULT_TALK_MODIFIERS
     talk_vk: int = DEFAULT_TALK_VK

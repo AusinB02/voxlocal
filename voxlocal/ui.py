@@ -37,6 +37,7 @@ from .context import (
     capture_shot,
 )
 from .dock import MicDock
+from .emotion import annotate, speech_level_db
 from .engine import Transcriber, TranscriptionError
 from .hotkey import (
     MOD_ALT,
@@ -874,6 +875,7 @@ class VoxLocalApp(ctk.CTk):
         self.var_keep = tk.BooleanVar(value=self.settings.keep_clipboard)
         self.var_dock = tk.BooleanVar(value=self.settings.show_dock)
         self.var_context = tk.BooleanVar(value=self.settings.add_context)
+        self.var_emotion = tk.BooleanVar(value=self.settings.emotion_tags)
         self.var_auto_shot = tk.BooleanVar(value=self.settings.auto_start_shot)
         self.var_phone = tk.BooleanVar(value=self.settings.phone_remote)
         self.var_start_tray = tk.BooleanVar(value=self.settings.start_in_tray)
@@ -959,6 +961,14 @@ class VoxLocalApp(ctk.CTk):
             "App and window title. Camera shots still send",
             self.var_context,
             command=self._on_context_toggle,
+        )
+        ctk.CTkFrame(self.options, height=1, fg_color=BORDER).pack(
+            fill="x", padx=16
+        )
+        self.emotion_switch = self._toggle_row(
+            "Emotion tags",
+            "Add [angry], [calm], [sad] and more to each line",
+            self.var_emotion,
         )
         ctk.CTkFrame(self.options, height=1, fg_color=BORDER).pack(
             fill="x", padx=16
@@ -2046,6 +2056,12 @@ class VoxLocalApp(ctk.CTk):
         auto_detect = self.settings.auto_detect
         keep_copy = self.settings.keep_clipboard
         ctrl_enter = self.settings.chat_send_ctrl_enter
+        emotion_tags = self.settings.emotion_tags
+        level = speech_level_db(recording.audio)
+        if level is not None:
+            logger.info(
+                "Speech level %.1f dBFS", level + recording.level_offset_db
+            )
 
         def announce(label: str) -> None:
             logger.info("Opening %s for delivery", label)
@@ -2053,10 +2069,27 @@ class VoxLocalApp(ctk.CTk):
 
         def worker() -> None:
             try:
-                text = self.engine.transcribe(recording.audio)
+                transcript = self.engine.transcribe(recording.audio)
+                text = transcript.text
                 if not text.strip():
                     raise TranscriptionError("I did not catch any words.")
                 message = text
+                if emotion_tags and transcript.sentences:
+                    tagged, moods = annotate(
+                        transcript.sentences,
+                        recording.audio,
+                        recording.level_offset_db,
+                    )
+                    if tagged:
+                        text = tagged
+                        message = tagged
+                    if moods:
+                        logger.info(
+                            "Voice mood: %s",
+                            ", ".join(
+                                f"{mood.label} ({mood.score:.2f})" for mood in moods
+                            ),
+                        )
                 prefix = build_context_prefix(screen_context)
                 if prefix:
                     message = f"{prefix}\n\n{text}"
@@ -2216,6 +2249,7 @@ class VoxLocalApp(ctk.CTk):
         self.settings.show_dock = bool(self.var_dock.get())
         self.settings.start_in_tray = bool(self.var_start_tray.get())
         self.settings.add_context = bool(self.var_context.get())
+        self.settings.emotion_tags = bool(self.var_emotion.get())
         self.settings.auto_start_shot = bool(self.var_auto_shot.get())
         if self.dock is not None:
             self.dock.set_shown(self.settings.show_dock)

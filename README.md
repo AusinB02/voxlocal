@@ -10,6 +10,13 @@ VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 Download the latest Windows build from the
 [Releases](https://github.com/FaZeBuns/voxlocal/releases) page.
 
+## What's new in 1.3.0
+
+- **Emotion tags:** each line that VoxLocal pastes into your AI chat starts with a tag
+  that shows how you said it: `[neutral]`, `[calm]`, `[happy]`, `[sad]`, `[angry]` or
+  `[questioning]`. Your AI can tell a normal sentence from a yelled sentence. Turn the
+  tags off with the **Emotion tags** switch in Options.
+
 ## What's new in 1.2.5
 
 - **AirPods and Bluetooth headsets:** long recordings with nothing else playing no longer
@@ -32,6 +39,8 @@ See the [Releases](https://github.com/FaZeBuns/voxlocal/releases) page for all v
 - Can send with Enter or Ctrl+Enter, add the app name and window title as context, and
   take a picture of the screen while you talk (`Ctrl+Alt+S` by default). Hotkeys can be
   changed in the app.
+- **Emotion tags (since 1.3.0):** each line of the pasted text starts with a tag such as
+  `[calm]`, `[angry]` or `[questioning]`, so your AI can tell how you said it.
 - Floating mic button and a phone remote on your local network. The iPhone app can send
   talk, stop, picture and phone microphone audio to the PC. Any phone with a browser can
   use the web remote.
@@ -66,6 +75,43 @@ See the [Releases](https://github.com/FaZeBuns/voxlocal/releases) page for all v
   Speed (and voice) changes start at the next sentence. Use the sliders in the window or
   `POST /settings` on the bridge.
 - OpenAI-compatible `/v1/audio/speech` endpoint on the local speech API.
+
+## Emotion tags (voice mood)
+
+Since 1.3.0, VoxLocal adds a tag to each spoken line before it pastes the text:
+
+```
+[neutral] Please open the log file for me.
+[angry] Stop deleting my whole project right now.
+[questioning] Did it work?
+```
+
+- `[neutral]`: normal talking.
+- `[calm]`: soft, steady voice.
+- `[happy]`: fast, lively voice with a wide pitch range.
+- `[sad]`: soft, slow voice with flat or falling pitch.
+- `[angry]`: loud, forceful voice, such as yelling.
+- `[questioning]`: a question, or a clear rise in pitch at the end of the line.
+
+How it works: Whisper gives the time of each word, so VoxLocal splits the text into
+sentences at `.`, `!` and `?`. For each sentence it measures the recording itself:
+loudness, pitch, pitch changes (range, and the rise or fall at the end) and how fast
+you speak. It runs on your PC with numpy only. There is no extra model to download,
+and nothing is sent anywhere.
+
+The **Emotion tags** switch in Options turns the tags on or off (default: on). Tags
+also show in the transcript box and in **My recent clips**, so you can see what was
+sent.
+
+Limits: this is a simple reader of your voice, not a trained emotion model. Loudness
+depends on your microphone gain, so a very hot microphone can make normal speech look
+loud. After each recording the log at `%APPDATA%\VoxLocal\voxlocal.log` shows the speech
+level and the tags for each line, for example:
+
+```
+Speech level -21.0 dBFS
+Voice mood: neutral (0.75), angry (1.22)
+```
 
 ## Requirements
 
@@ -255,7 +301,8 @@ The speech API on `127.0.0.1:8768` has `/health`, `/synth` and the OpenAI-compat
 ## Privacy
 
 Everything runs on your PC and your local network. Speech is transcribed locally with
-Whisper and spoken locally with Kokoro. VoxLocal has no analytics and no telemetry, and it
+Whisper and spoken locally with Kokoro. Emotion tags are measured on your PC from the
+recording. VoxLocal has no analytics and no telemetry, and it
 does not need an account or API keys. It uses the internet only to download the Whisper
 model (from Hugging Face) and the Kokoro voice model (from GitHub) on the first run.
 

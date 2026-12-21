@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -22,9 +23,30 @@ FIX_NAMES = (
     (re.compile(r"\bcode\s?buff\b", re.IGNORECASE), "Codebuff"),
 )
 
+END_MARKS = ".!?…"
+CLOSERS = "\"')]}”’"
+
 
 class TranscriptionError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class Sentence:
+    """One spoken line with its time range in the recording."""
+
+    text: str
+    start: float
+    end: float
+    words: int = 0
+
+
+@dataclass(frozen=True)
+class Transcript:
+    """The full text and its spoken lines, one per sentence."""
+
+    text: str
+    sentences: tuple[Sentence, ...] = ()
 
 
 def normalize_transcript(text: str) -> str:
@@ -36,6 +58,57 @@ def normalize_transcript(text: str) -> str:
     if cleaned and cleaned[0].isalpha():
         cleaned = cleaned[0].upper() + cleaned[1:]
     return cleaned
+
+
+def _ends_sentence(word: str) -> bool:
+    stripped = word.rstrip().rstrip(CLOSERS)
+    return bool(stripped) and stripped[-1] in END_MARKS
+
+
+def _sentences_from_segments(segments) -> list[Sentence]:
+    """Group Whisper words into sentences and keep their time ranges."""
+    sentences: list[Sentence] = []
+    pending: list = []
+
+    def flush() -> None:
+        nonlocal pending
+        if not pending:
+            return
+        text = normalize_transcript(" ".join(str(w.word) for w in pending))
+        if text and any(ch.isalnum() for ch in text):
+            start = float(pending[0].start or 0.0)
+            end = float(pending[-1].end or start)
+            sentences.append(
+                Sentence(text, max(0.0, start), max(start, end), len(pending))
+            )
+        pending = []
+
+    for segment in segments:
+        words = list(getattr(segment, "words", None) or [])
+        if not words:
+            flush()
+            text = normalize_transcript(getattr(segment, "text", "") or "")
+            if text and any(ch.isalnum() for ch in text):
+                start = float(getattr(segment, "start", 0.0) or 0.0)
+                end = float(getattr(segment, "end", start) or start)
+                sentences.append(
+                    Sentence(
+                        text,
+                        max(0.0, start),
+                        max(start, end),
+                        max(1, len(text.split())),
+                    )
+                )
+            continue
+        for word in words:
+            token = str(getattr(word, "word", "") or "")
+            if not token.strip():
+                continue
+            pending.append(word)
+            if _ends_sentence(token):
+                flush()
+    flush()
+    return sentences
 
 
 class Transcriber:
@@ -118,7 +191,7 @@ class Transcriber:
                 )
             return self._model
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: np.ndarray) -> Transcript:
         model = self.wait_ready()
         try:
             segments, _info = model.transcribe(
@@ -128,11 +201,14 @@ class Transcriber:
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 350},
                 condition_on_previous_text=False,
-                without_timestamps=True,
+                word_timestamps=True,
                 initial_prompt=INITIAL_PROMPT,
             )
-            text = " ".join(segment.text.strip() for segment in segments)
+            sentences = _sentences_from_segments(list(segments))
         except Exception as exc:
             logger.exception("Transcription failed")
             raise TranscriptionError(f"Transcription failed: {exc}") from exc
-        return normalize_transcript(text)
+        if not sentences:
+            return Transcript("", ())
+        text = " ".join(sentence.text for sentence in sentences)
+        return Transcript(text, tuple(sentences))

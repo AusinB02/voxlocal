@@ -29,6 +29,7 @@ class VoiceMood:
     label: str
     score: float
     features: dict[str, float] = field(default_factory=dict, compare=False)
+    scores: dict[str, float] = field(default_factory=dict, compare=False)
 
 
 def _mono(audio: Any) -> np.ndarray:
@@ -155,19 +156,22 @@ def _features(
         )
         times = (idx * hop + size / 2.0) / float(rate)
         last = float(times[-1])
-        tail = times >= last - 1.0
+        rel = semis - center
+        # The end of a question goes up in the last 0.3 s. Use medians and
+        # enough frames, so one noisy frame does not look like a question.
+        late = rel[times >= last - 0.30]
+        early = rel[(times >= last - 1.2) & (times <= last - 0.45)]
+        if late.size >= 3 and early.size >= 3:
+            end_rise = float(np.median(late) - np.median(early))
+        tail = times >= last - 0.8
         tt = times[tail]
-        ss = semis[tail] - center
-        if tt.size >= 3 and (tt[-1] - tt[0]) >= 0.25:
+        ss = rel[tail]
+        if tt.size >= 4 and (tt[-1] - tt[0]) >= 0.3:
             tt0 = tt - tt.mean()
             ss0 = ss - ss.mean()
             end_slope = float(
                 np.sum(tt0 * ss0) / max(float(np.sum(tt0 * tt0)), 1e-9)
             )
-            early = ss[tt < last - 0.45]
-            late = ss[tt >= last - 0.22]
-            if early.size >= 1 and late.size >= 1:
-                end_rise = float(late.mean() - early.mean())
 
     wps = float(words) / max(duration, 0.25) if words else 0.0
     return {
@@ -189,8 +193,17 @@ def _features(
     }
 
 
-def classify(features: dict[str, float], question: bool = False) -> VoiceMood:
-    """Pick one emotion label from the measured voice features."""
+def classify(
+    features: dict[str, float],
+    question: bool = False,
+    clip_level_db: float | None = None,
+    clip_pitch_hz: float | None = None,
+) -> VoiceMood:
+    """Pick one emotion label from the measured voice features.
+
+    clip_level_db and clip_pitch_hz are the middle values of the whole
+    recording, so one line can be compared with the speaker's own voice.
+    """
 
     def get(key: str, default: float = 0.0) -> float:
         value = float(features.get(key, default))
@@ -207,6 +220,17 @@ def classify(features: dict[str, float], question: bool = False) -> VoiceMood:
         very_loud = 0.0
         soft = 0.0
 
+    hot = 0.0
+    if known and clip_level_db is not None and math.isfinite(clip_level_db):
+        hot = _ramp(level - clip_level_db, 2.5, 7.0)
+
+    pitch_hz = get("pitch_hz")
+    pitch_shift = 0.0
+    if pitch_hz > 0 and clip_pitch_hz and clip_pitch_hz > 0:
+        pitch_shift = 12.0 * math.log2(pitch_hz / clip_pitch_hz)
+    pitched_up = _ramp(pitch_shift, 0.8, 3.0)
+    pitched_down = _ramp(-pitch_shift, 0.8, 3.0)
+
     energy_var = _ramp(get("level_std_db"), 6.2, 10.5)
     pitch_var = _ramp(get("pitch_std_st"), 3.6, 6.0)
     pitch_flat = 1.0 - _ramp(get("pitch_std_st"), 1.4, 3.2)
@@ -215,54 +239,63 @@ def classify(features: dict[str, float], question: bool = False) -> VoiceMood:
     fast = _ramp(wps, 3.4, 4.8) if wps > 0 else 0.0
     slow = 1.0 - _ramp(wps, 1.4, 2.4) if wps > 0 else 0.0
     bright = _ramp(get("bright_hz"), 1000.0, 2000.0)
-    rise = 0.55 * _ramp(get("end_rise_st"), 0.8, 2.4) + 0.45 * _ramp(
-        get("end_slope_st"), 1.5, 5.0
+    rise = 0.55 * _ramp(get("end_rise_st"), 2.0, 4.0) + 0.45 * _ramp(
+        get("end_slope_st"), 4.0, 9.0
     )
     falling = 1.0 - _ramp(get("end_rise_st"), -1.8, -0.2)
 
     scores = {
         "angry": (
-            1.10 * loud
-            + 0.60 * energy_var
+            1.05 * loud
+            + 0.50 * hot
+            + 0.65 * energy_var
             + 0.40 * pitch_var
             + 0.20 * fast
-            + 0.35 * very_loud
+            + 0.30 * very_loud
             - 0.55 * soft
         ),
         "happy": (
-            0.55 * pitch_var
-            + 0.45 * pitch_wide
-            + 0.35 * bright
-            + 0.55 * fast
+            0.40 * pitch_var
+            + 0.40 * pitch_wide
+            + 0.30 * bright
+            + 0.50 * fast
+            + 0.45 * pitched_up
             + 0.15 * loud
-            - 0.70 * very_loud
+            - 0.65 * very_loud
             - 0.80 * soft
         ),
         "sad": (
-            0.40 * soft
+            0.35 * soft
             + 0.65 * slow
             + 0.30 * pitch_flat
             + 0.25 * falling
+            + 0.15 * pitched_down
             + 0.10 * (1.0 - bright)
             - 0.60 * loud
             - 0.35 * fast
         ),
         "calm": (
-            0.60 * soft
+            0.55 * soft
             + 0.25 * (1.0 - energy_var)
             + 0.25 * (1.0 - pitch_var)
             + 0.10 * (1.0 - fast)
-            - 0.35 * rise
-            - 0.60 * loud
+            - 0.30 * rise
+            - 0.55 * loud
+            - 0.30 * hot
         ),
-        "questioning": 1.05 * rise + (0.95 if question else 0.0),
-        "neutral": 0.75,
+        "questioning": 1.0 * rise + (0.95 if question else 0.0),
+        "neutral": 0.70,
     }
     label = max(EMOTIONS, key=lambda name: (scores[name], name == "neutral"))
-    return VoiceMood(label, round(float(scores[label]), 3), features)
+    return VoiceMood(
+        label,
+        round(float(scores[label]), 3),
+        features,
+        {name: round(float(value), 3) for name, value in scores.items()},
+    )
 
 
-def analyze_sentence(
+def _measure(
     audio: Any,
     start: float,
     end: float,
@@ -270,12 +303,7 @@ def analyze_sentence(
     text: str = "",
     words: int = 0,
     level_offset_db: float = 0.0,
-) -> VoiceMood:
-    """Measure one spoken line of the recording.
-
-    level_offset_db turns the level of this audio back into the raw
-    microphone level. Use 0 when the audio has no gain change.
-    """
+) -> tuple[dict[str, float], bool]:
     x = _mono(audio)
     rate = SAMPLE_RATE
     total = x.size / float(rate)
@@ -288,21 +316,52 @@ def analyze_sentence(
     i0 = max(0, int(round(a * rate)))
     i1 = min(x.size, int(round(b * rate)))
     chunk = x[i0:i1]
+    question = "?" in text.rstrip()[-2:]
     if chunk.size < int(rate * 0.04):
-        return VoiceMood("neutral", 0.75, {})
+        return {}, question
     if float(np.max(np.abs(chunk))) < 1e-4:
-        return VoiceMood("neutral", 0.75, {})
+        return {}, question
     level = speech_level_db(chunk)
     loudness_db = None if level is None else level + level_offset_db
     if loudness_db is not None and loudness_db < -60.0:
-        return VoiceMood("neutral", 0.75, {})
-    features = _features(
-        chunk, int(words), max(b - a, 0.05), loudness_db
+        return {}, question
+    return _features(chunk, int(words), max(b - a, 0.05), loudness_db), question
+
+
+def analyze_sentence(
+    audio: Any,
+    start: float,
+    end: float,
+    *,
+    text: str = "",
+    words: int = 0,
+    level_offset_db: float = 0.0,
+    clip_level_db: float | None = None,
+    clip_pitch_hz: float | None = None,
+) -> VoiceMood:
+    """Measure one spoken line of the recording.
+
+    level_offset_db turns the level of this audio back into the raw
+    microphone level. Use 0 when the audio has no gain change.
+    """
+    features, question = _measure(
+        audio,
+        start,
+        end,
+        text=text,
+        words=words,
+        level_offset_db=level_offset_db,
     )
     if not features:
-        return VoiceMood("neutral", 0.75, {})
-    question = "?" in text.rstrip()[-2:]
-    return classify(features, question=question)
+        return VoiceMood("neutral", 0.70)
+    return classify(features, question, clip_level_db, clip_pitch_hz)
+
+
+def _median(values: list[float]) -> float | None:
+    good = [value for value in values if math.isfinite(value)]
+    if not good:
+        return None
+    return float(np.median(good))
 
 
 def annotate(
@@ -312,13 +371,12 @@ def annotate(
 
     Each sentence needs .text, .start, .end and .words (word count).
     """
-    lines: list[str] = []
-    moods: list[VoiceMood] = []
+    lines: list[tuple[str, dict[str, float], bool]] = []
     for sentence in sentences:
         text = str(getattr(sentence, "text", "")).strip()
         if not text:
             continue
-        mood = analyze_sentence(
+        features, question = _measure(
             audio,
             float(getattr(sentence, "start", 0.0) or 0.0),
             float(getattr(sentence, "end", 0.0) or 0.0),
@@ -326,6 +384,45 @@ def annotate(
             words=int(getattr(sentence, "words", 0) or 0),
             level_offset_db=level_offset_db,
         )
-        lines.append(f"[{mood.label}] {text}")
+        lines.append((text, features, question))
+    clip_level = _median(
+        [features.get("loudness_db", float("nan")) for _, features, _ in lines]
+    )
+    clip_pitch = _median(
+        [
+            features.get("pitch_hz", 0.0)
+            for _, features, _ in lines
+            if features.get("pitch_hz", 0.0) > 0
+        ]
+    )
+    moods: list[VoiceMood] = []
+    tagged: list[str] = []
+    for text, features, question in lines:
+        if features:
+            mood = classify(features, question, clip_level, clip_pitch)
+        else:
+            mood = VoiceMood("neutral", 0.70)
+        tagged.append(f"[{mood.label}] {text}")
         moods.append(mood)
-    return "\n".join(lines), moods
+    return "\n".join(tagged), moods
+
+
+def describe(mood: VoiceMood) -> str:
+    """One log line with the label, the measurements and all scores."""
+    f = mood.features
+
+    def show(key: str, fmt: str) -> str:
+        return format(f.get(key, float("nan")), fmt)
+
+    scores = " ".join(
+        f"{name} {mood.scores.get(name, 0.0):.2f}" for name in EMOTIONS
+    )
+    return (
+        f"{mood.label} {mood.score:.2f} | "
+        f"level {show('loudness_db', '.1f')} std {show('level_std_db', '.1f')} "
+        f"span {show('level_span_db', '.1f')} f0 {show('pitch_hz', '.0f')} "
+        f"pstd {show('pitch_std_st', '.1f')} prange {show('pitch_range_st', '.1f')} "
+        f"rise {show('end_rise_st', '+.2f')} slope {show('end_slope_st', '+.1f')} "
+        f"bright {show('bright_hz', '.0f')} wps {show('wps', '.1f')} "
+        f"voiced {show('voiced_ratio', '.2f')} | {scores}"
+    )

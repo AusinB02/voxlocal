@@ -10,6 +10,15 @@ VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 Download the latest Windows build from the
 [Releases](https://github.com/FaZeBuns/voxlocal/releases) page.
 
+## What's new in 1.3.1
+
+- **Emotion tags, tuned on real speech:** a line now breaks at long pauses too, not only
+  at `.`, `!` and `?`, so each part gets its own tag. Each line is compared with your
+  own voice in the same recording. The tag `[questioning]` now needs a clear rise at the
+  end (or a `?`), so normal sentences stay neutral.
+- The log at `%APPDATA%\VoxLocal\voxlocal.log` now shows the numbers for each line:
+  level, pitch, pitch range, end rise, speed and the score for every emotion.
+
 ## What's new in 1.3.0
 
 - **Emotion tags:** each line that VoxLocal pastes into your AI chat starts with a tag
@@ -94,10 +103,11 @@ Since 1.3.0, VoxLocal adds a tag to each spoken line before it pastes the text:
 - `[questioning]`: a question, or a clear rise in pitch at the end of the line.
 
 How it works: Whisper gives the time of each word, so VoxLocal splits the text into
-sentences at `.`, `!` and `?`. For each sentence it measures the recording itself:
-loudness, pitch, pitch changes (range, and the rise or fall at the end) and how fast
-you speak. It runs on your PC with numpy only. There is no extra model to download,
-and nothing is sent anywhere.
+lines at `.`, `!` and `?`, and at pauses of 0.7 seconds or longer. For each line it
+measures the recording itself: loudness, pitch, pitch changes (range, and the rise or
+fall at the end) and how fast you speak. It also compares each line with your own
+voice in the same recording. It runs on your PC with numpy only. There is no extra
+model to download, and nothing is sent anywhere.
 
 The **Emotion tags** switch in Options turns the tags on or off (default: on). Tags
 also show in the transcript box and in **My recent clips**, so you can see what was
@@ -110,7 +120,8 @@ level and the tags for each line, for example:
 
 ```
 Speech level -21.0 dBFS
-Voice mood: neutral (0.75), angry (1.22)
+Voice mood: neutral (0.70), angry (1.22)
+Mood: angry 1.22 | level -12.0 std 7.1 span 15.0 f0 150 pstd 4.5 ... | neutral 0.70 calm 0.10 happy 0.60 sad -0.20 angry 1.22 questioning 0.00
 ```
 
 ## Requirements

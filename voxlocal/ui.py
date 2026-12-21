@@ -37,7 +37,7 @@ from .context import (
     capture_shot,
 )
 from .dock import MicDock
-from .emotion import annotate, speech_level_db
+from .emotion import annotate, describe, speech_level_db
 from .engine import Transcriber, TranscriptionError
 from .hotkey import (
     MOD_ALT,
@@ -2090,6 +2090,8 @@ class VoxLocalApp(ctk.CTk):
                                 f"{mood.label} ({mood.score:.2f})" for mood in moods
                             ),
                         )
+                        for mood in moods:
+                            logger.info("Mood: %s", describe(mood))
                 prefix = build_context_prefix(screen_context)
                 if prefix:
                     message = f"{prefix}\n\n{text}"

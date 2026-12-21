@@ -104,6 +104,13 @@ def _sentences_from_segments(segments) -> list[Sentence]:
             token = str(getattr(word, "word", "") or "")
             if not token.strip():
                 continue
+            # A long pause is also a line break, even without punctuation.
+            if pending:
+                gap = float(getattr(word, "start", 0.0) or 0.0) - float(
+                    getattr(pending[-1], "end", 0.0) or 0.0
+                )
+                if gap >= 0.7:
+                    flush()
             pending.append(word)
             if _ends_sentence(token):
                 flush()

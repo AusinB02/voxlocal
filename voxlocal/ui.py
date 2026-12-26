@@ -756,10 +756,18 @@ class VoxLocalApp(ctk.CTk):
         self.var_overlay = tk.BooleanVar(value=self.settings.overlay_show)
         self._toggle_row(
             "Voice overlay pill",
-            "Shows agents working, speaking and ready",
+            "Show the floating pill on screen",
             self.var_overlay,
             parent=self.voice_card,
             command=self._on_overlay_toggle,
+        )
+        self.var_work_status = tk.BooleanVar(value=self.settings.work_status_show)
+        self._toggle_row(
+            "Agent work status",
+            "Show which AI is working in the pill",
+            self.var_work_status,
+            parent=self.voice_card,
+            command=self._on_work_status_toggle,
         )
         scale_wrap = ctk.CTkFrame(self.voice_card, fg_color="transparent")
         scale_wrap.pack(fill="x", padx=16, pady=(2, 0))
@@ -2698,6 +2706,13 @@ class VoxLocalApp(ctk.CTk):
         except OSError as exc:
             logger.error("Could not save overlay setting: %s", exc)
 
+    def _on_work_status_toggle(self) -> None:
+        self.settings.work_status_show = bool(self.var_work_status.get())
+        try:
+            save_settings(self.settings)
+        except OSError as exc:
+            logger.error("Could not save work status setting: %s", exc)
+
     def _on_overlay_scale_change(self, value) -> None:
         if self._tts_syncing:
             return
@@ -2932,6 +2947,8 @@ class VoxLocalApp(ctk.CTk):
                 self.var_overlay.set(bool(live["overlay_show"]))
                 if self.pill is not None:
                     self.pill.set_shown(bool(live["overlay_show"]))
+            if bool(self.var_work_status.get()) != bool(live["work_status_show"]):
+                self.var_work_status.set(bool(live["work_status_show"]))
         finally:
             self._tts_syncing = False
 
@@ -2952,7 +2969,9 @@ class VoxLocalApp(ctk.CTk):
                 )
             else:
                 rows = self._pill_rows(snap)
-                if snap["working"]:
+                if not self.settings.work_status_show:
+                    rows = []
+                if snap["working"] and rows:
                     text, mode = (
                         snap["work_label"] or "Agent is working...",
                         "working",

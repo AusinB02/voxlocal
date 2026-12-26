@@ -10,6 +10,13 @@ VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 Download the latest Windows build from the
 [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page.
 
+## What's new in 1.3.3
+
+- **Hide the agent work status:** a new **Agent work status** switch in the AI voice card
+  turns off the working rows in the pill (for example "Freebuff: Reading the source").
+  Voice states ("Speaking...", "Voice ready") still show. The **Voice overlay pill**
+  switch still hides the whole pill.
+
 ## What's new in 1.3.2
 
 - **ChatGPT app:** VoxLocal now sends your prompt in the ChatGPT desktop app. It
@@ -70,7 +77,9 @@ See the [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page for all
   the voice speaks, and "Voice ready" when idle. When several AI apps work at once, the
   pill shows one row for each app and grows downward. When an app finishes, its row
   flashes green for a second, then retracts. It opens at the top center of the main
-  screen. Drag it anywhere; change its size from 0.5x to 2.0x or hide it.
+  screen. Drag it anywhere; change its size from 0.5x to 2.0x. Turn off **Voice overlay
+  pill** to hide the whole pill, or turn off **Agent work status** to hide only the
+  working rows.
 - Wide desktop window with three columns for talk and clips, AI voice and phone, and
   options and hotkeys. If the pill or the mic button is ever off screen, click
   **Center now** next to "Center floating overlay" in Options.
@@ -300,7 +309,7 @@ without `app` clears all apps.
 | POST   | `/ready`    | `{"app"?: "Freebuff"}` (no `app` clears all)           |
 | POST   | `/speak`    | `{"text": "...", "app"?, "voice"?, "speed"?, "volume"?, "final"?}` |
 | POST   | `/stop`     | `{}`                                                    |
-| POST   | `/settings` | `{"voice"?, "speed"?, "volume"?, "overlay_scale"?, "overlay_show"?}` |
+| POST   | `/settings` | `{"voice"?, "speed"?, "volume"?, "overlay_scale"?, "overlay_show"?, "work_status_show"?}` |
 | POST   | `/clear`    | `{}`                                                    |
 | POST   | `/show`     | `{}` (opens the main window from the tray)              |
 

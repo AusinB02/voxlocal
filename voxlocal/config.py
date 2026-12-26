@@ -98,6 +98,7 @@ class Settings:
     tts_speed: float = 1.0
     tts_volume: float = 1.0
     overlay_show: bool = True
+    work_status_show: bool = True
     overlay_scale: float = 1.0
     overlay_x: int = -1
     overlay_y: int = -1

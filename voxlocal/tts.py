@@ -592,6 +592,7 @@ class TTSService:
                 "volume": settings.tts_volume,
                 "overlay_scale": settings.overlay_scale,
                 "overlay_show": settings.overlay_show,
+                "work_status_show": settings.work_status_show,
             }
 
     def update_settings(
@@ -602,6 +603,7 @@ class TTSService:
         volume: float | None = None,
         overlay_scale: float | None = None,
         overlay_show: bool | None = None,
+        work_status_show: bool | None = None,
     ) -> dict:
         """Change live voice settings. Volume applies at once; speed next."""
         with self._lock:
@@ -617,6 +619,8 @@ class TTSService:
                 self.settings.overlay_scale = clamp_scale(overlay_scale)
             if overlay_show is not None:
                 self.settings.overlay_show = bool(overlay_show)
+            if work_status_show is not None:
+                self.settings.work_status_show = bool(work_status_show)
         if self._save_settings is not None:
             try:
                 self._save_settings(self.settings)

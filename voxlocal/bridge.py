@@ -7,7 +7,7 @@ Agent bridge:
   POST /ready     -> {"app"?: "Freebuff"}  (no app clears all apps)
   POST /speak     -> {"text", "app"?, "voice"?, "speed"?, "volume"?, "final"?}
   POST /stop      -> {}
-  POST /settings  -> {"voice"?, "speed"?, "volume"?, "overlay_scale"?, "overlay_show"?}
+  POST /settings  -> {"voice"?, "speed"?, "volume"?, "overlay_scale"?, "overlay_show"?, "work_status_show"?}
   POST /clear     -> {}
   POST /show      -> bring the main window back from the tray
 
@@ -160,6 +160,11 @@ class _BridgeHandler(_BaseHandler):
                 overlay_show=(
                     body.get("overlay_show")
                     if isinstance(body.get("overlay_show"), bool)
+                    else None
+                ),
+                work_status_show=(
+                    body.get("work_status_show")
+                    if isinstance(body.get("work_status_show"), bool)
                     else None
                 ),
             )

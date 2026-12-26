@@ -31,6 +31,11 @@ MOUSEEVENTF_LEFTUP = 0x0004
 # of that box focuses the real input without a manual click.
 CHAT_CLICK_POINT = (0.50, 0.89)
 CHAT_CLICK_APPS = {"freebuff", "antigravity"}
+# Chromium-based apps (Electron) keep keyboard focus on the top-level window
+# itself while the page content, such as the chat box, receives your keys.
+CHROMIUM_WINDOW_CLASS = "Chrome_WidgetWin"
+# The ChatGPT app sends with Enter, not Ctrl+Enter, by default.
+ENTER_SEND_APPS = {"chatgpt"}
 ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
 
 user32.OpenClipboard.argtypes = [wt.HWND]
@@ -86,6 +91,8 @@ user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wt.HWND
 user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
 user32.GetWindowThreadProcessId.restype = wt.DWORD
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
 user32.SwitchToThisWindow.argtypes = [wt.HWND, wt.BOOL]
 kernel32.GetCurrentThreadId.restype = wt.DWORD
 
@@ -251,12 +258,22 @@ def press_ctrl_end() -> bool:
     )
 
 
-def click_chat_box(hwnd: int, process: str) -> bool:
-    """Click the chat input of a known app and put the cursor back."""
+def _process_key(process: str) -> str:
     key = process.lower()
     if key.endswith(".exe"):
         key = key[:-4]
-    if key not in CHAT_CLICK_APPS:
+    return key
+
+
+def _window_class(hwnd: int) -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    length = user32.GetClassNameW(hwnd, buffer, len(buffer))
+    return buffer.value[:length] if length > 0 else ""
+
+
+def click_chat_box(hwnd: int, process: str) -> bool:
+    """Click the chat input of a known app and put the cursor back."""
+    if _process_key(process) not in CHAT_CLICK_APPS:
         return False
 
     rect = wt.RECT()
@@ -294,8 +311,8 @@ def _focused_child(hwnd: int) -> int:
     return hwnd
 
 
-def has_child_keyboard_focus(hwnd: int) -> bool:
-    """True only when a real input control inside the target has focus."""
+def has_chat_keyboard_focus(hwnd: int) -> bool:
+    """True when the target window has real keyboard focus in its chat box."""
     if not hwnd or user32.GetForegroundWindow() != hwnd:
         return False
     thread_id = user32.GetWindowThreadProcessId(hwnd, None)
@@ -304,7 +321,13 @@ def has_child_keyboard_focus(hwnd: int) -> bool:
     if not user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)):
         return False
     focus = int(info.hwndFocus or 0)
-    return bool(focus) and focus != hwnd and bool(user32.IsChild(hwnd, focus))
+    if not focus:
+        return False
+    if focus == hwnd:
+        # The ChatGPT app and other Chromium-based apps put focus on the
+        # top-level window itself while the chat box gets your keys.
+        return _window_class(hwnd).startswith(CHROMIUM_WINDOW_CLASS)
+    return bool(user32.IsChild(hwnd, focus))
 
 
 def focus_window(hwnd: int) -> bool:
@@ -439,20 +462,22 @@ def deliver_text(
             label,
         )
 
-    chat_ready = chat_clicked or has_child_keyboard_focus(target.hwnd)
+    chat_ready = chat_clicked or has_chat_keyboard_focus(target.hwnd)
     if not press_ctrl_v():
         return DeliveryResult(
             True, False, False, True, "Text is on your clipboard.", label
         )
     time.sleep(0.25)
 
+    use_ctrl_enter = (
+        ctrl_enter and _process_key(target.process) not in ENTER_SEND_APPS
+    )
+    key_name = "Ctrl+Enter" if use_ctrl_enter else "Enter"
     if auto_send and chat_ready and user32.GetForegroundWindow() == target.hwnd:
-        if ctrl_enter:
+        if use_ctrl_enter:
             press_ctrl_enter()
-            key_name = "Ctrl+Enter"
         else:
             press_enter()
-            key_name = "Enter"
         result = DeliveryResult(
             True,
             True,
@@ -471,7 +496,7 @@ def deliver_text(
             False,
             True,
             False,
-            f"Pasted to {label}. Review it, then press Enter.",
+            f"Pasted to {label}. Review it, then press {key_name}.",
             label,
         )
 

@@ -19,7 +19,7 @@ from .windowinfo import (
 logger = logging.getLogger(__name__)
 
 SHOT_DIR = APP_DIR / "screenshots"
-MAX_SHOTS = 20
+MAX_SHOTS = 100
 MAX_SIDE = 1600
 
 DWMWA_EXTENDED_FRAME_BOUNDS = 9

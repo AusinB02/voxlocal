@@ -8,7 +8,16 @@ VoxLocal is licensed under the [MIT License](LICENSE). It combines two older app
 VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 
 Download the latest Windows build from the
-[Releases](https://github.com/FaZeBuns/voxlocal/releases) page.
+[Releases](https://github.com/AusinB02/voxlocal/releases) page.
+
+## What's new in 1.3.2
+
+- **ChatGPT app:** VoxLocal now sends your prompt in the ChatGPT desktop app. It
+  presses Enter there, because ChatGPT sends with Enter even when **Send with
+  Ctrl+Enter** is on for FreeBuff and Antigravity. Other Chromium-based AI apps
+  are now detected as focused, so they send too.
+- **More screenshots:** you can now add up to 100 screenshots to one recording
+  (was 20). VoxLocal keeps the latest 100 pictures.
 
 ## What's new in 1.3.1
 
@@ -37,7 +46,7 @@ Download the latest Windows build from the
 - Recovery is limited to two reopen attempts, so the headset stops switching back and
   forth between high quality stereo and low quality hands-free mode.
 
-See the [Releases](https://github.com/FaZeBuns/voxlocal/releases) page for all versions.
+See the [Releases](https://github.com/AusinB02/voxlocal/releases) page for all versions.
 
 ## What it does
 
@@ -46,8 +55,9 @@ See the [Releases](https://github.com/FaZeBuns/voxlocal/releases) page for all v
   VoxLocal transcribes your speech on your PC with Whisper and pastes the text into the
   open AI chat.
 - Can send with Enter or Ctrl+Enter, add the app name and window title as context, and
-  take a picture of the screen while you talk (`Ctrl+Alt+S` by default). Hotkeys can be
-  changed in the app.
+  take a picture of the screen while you talk (`Ctrl+Alt+S` by default). You can add up
+  to 100 pictures to one recording. The ChatGPT app always sends with Enter. Hotkeys
+  can be changed in the app.
 - **Emotion tags (since 1.3.0):** each line of the pasted text starts with a tag such as
   `[calm]`, `[angry]` or `[questioning]`, so your AI can tell how you said it.
 - Floating mic button and a phone remote on your local network. The iPhone app can send
@@ -134,7 +144,7 @@ Mood: angry 1.22 | level -12.0 std 7.1 span 15.0 f0 150 pstd 4.5 ... | neutral 0
 
 ## Install on Windows
 
-1. Open the [Releases](https://github.com/FaZeBuns/voxlocal/releases) page and download
+1. Open the [Releases](https://github.com/AusinB02/voxlocal/releases) page and download
    `VoxLocal-<version>-win64.zip`.
 2. Extract the zip to a folder of your choice, for example `C:\Tools\VoxLocal`.
 3. Run `VoxLocal.exe`. The app is not code-signed, so Windows SmartScreen may show a

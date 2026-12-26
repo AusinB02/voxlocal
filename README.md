@@ -8,7 +8,7 @@ VoxLocal is licensed under the [MIT License](LICENSE). It combines two older app
 VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 
 Download the latest Windows build from the
-[Releases](https://github.com/AusinB02/voxlocal/releases) page.
+[Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page.
 
 ## What's new in 1.3.2
 
@@ -46,7 +46,7 @@ Download the latest Windows build from the
 - Recovery is limited to two reopen attempts, so the headset stops switching back and
   forth between high quality stereo and low quality hands-free mode.
 
-See the [Releases](https://github.com/AusinB02/voxlocal/releases) page for all versions.
+See the [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page for all versions.
 
 ## What it does
 
@@ -144,7 +144,7 @@ Mood: angry 1.22 | level -12.0 std 7.1 span 15.0 f0 150 pstd 4.5 ... | neutral 0
 
 ## Install on Windows
 
-1. Open the [Releases](https://github.com/AusinB02/voxlocal/releases) page and download
+1. Open the [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page and download
    `VoxLocal-<version>-win64.zip`.
 2. Extract the zip to a folder of your choice, for example `C:\Tools\VoxLocal`.
 3. Run `VoxLocal.exe`. The app is not code-signed, so Windows SmartScreen may show a

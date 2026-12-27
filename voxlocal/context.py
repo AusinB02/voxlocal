@@ -1,4 +1,4 @@
-"""Describe the app the user is in, and save a picture of it for the AI."""
+"""Describe the app the user is in, and save a picture of the screen for the AI."""
 from __future__ import annotations
 
 import ctypes
@@ -35,6 +35,14 @@ user32.IsIconic.argtypes = [wt.HWND]
 user32.IsIconic.restype = wt.BOOL
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetSystemMetrics.restype = ctypes.c_int
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+user32.GetCursorPos.restype = wt.BOOL
 
 try:
     user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -76,6 +84,25 @@ class ScreenContext:
     when: datetime
 
 
+def _virtual_rect() -> tuple[int, int, int, int]:
+    """Left, top, right, bottom of all monitors together, in real pixels."""
+    left = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+    top = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+    width = int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+    height = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    if width <= 0 or height <= 0:
+        return 0, 0, 1920, 1080
+    return left, top, left + width, top + height
+
+
+def _cursor_position() -> tuple[int, int] | None:
+    """Where the mouse is now, in real screen pixels."""
+    point = _POINT()
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    return int(point.x), int(point.y)
+
+
 def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     if not hwnd or user32.IsIconic(hwnd):
         return None
@@ -94,10 +121,7 @@ def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     if not found and not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return None
 
-    v_left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-    v_top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
-    v_right = v_left + user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
-    v_bottom = v_top + user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    v_left, v_top, v_right, v_bottom = _virtual_rect()
     left = max(int(rect.left), v_left)
     top = max(int(rect.top), v_top)
     right = min(int(rect.right), v_right)
@@ -143,22 +167,34 @@ def _restore_pixels(token) -> None:
             pass
 
 
-def _save_screenshot(app: AppWindow, when: datetime) -> Path | None:
-    """Save a small JPEG of the app window. Returns None if it fails."""
-    if app is None or not app.still_open or app.pid == 0:
-        return None
+def _mark_cursor(image, x: int, y: int) -> None:
+    """Draw a white pointer and an orange ring at the mouse position."""
+    from PIL import ImageDraw
+
+    draw = ImageDraw.Draw(image)
+    radius = 24
+    box = (x - radius, y - radius, x + radius, y + radius)
+    draw.ellipse(box, outline=(255, 255, 255), width=6)
+    draw.ellipse(box, outline=(255, 96, 32), width=3)
+    arrow = [(0, 0), (0, 19), (5, 14), (8, 22), (11, 20), (8, 13), (15, 13)]
+    points = [(x + dx, y + dy) for dx, dy in arrow]
+    draw.polygon(points, fill=(255, 255, 255))
+    draw.line(points + [points[0]], fill=(20, 20, 20), width=2)
+
+
+def _save_screenshot(when: datetime) -> Path | None:
+    """Save a small JPEG of the whole desktop, with the mouse marked."""
     try:
         from PIL import Image, ImageGrab
     except ImportError:
         return None
 
-    # A 125% display makes this app see smaller window bounds than the
-    # screen. Switch this thread to real pixels just for the picture.
+    # A 125% display makes this app see smaller bounds than the screen.
+    # Switch this thread to real pixels just for the picture.
     token = _physical_pixels()
     try:
-        bounds = _window_rect(app.hwnd)
-        if bounds is None:
-            return None
+        bounds = _virtual_rect()
+        cursor = _cursor_position()
         try:
             image = ImageGrab.grab(bbox=bounds, all_screens=True)
         except Exception as exc:
@@ -170,6 +206,7 @@ def _save_screenshot(app: AppWindow, when: datetime) -> Path | None:
     if image.width < 10 or image.height < 10:
         return None
 
+    grabbed_width, grabbed_height = image.size
     largest = max(image.width, image.height)
     if largest > MAX_SIDE:
         ratio = MAX_SIDE / largest
@@ -179,6 +216,16 @@ def _save_screenshot(app: AppWindow, when: datetime) -> Path | None:
         )
     if image.mode != "RGB":
         image = image.convert("RGB")
+
+    if cursor is not None:
+        # Draw after the resize so the marker stays easy to see on wide
+        # multi-monitor pictures.
+        cx = cursor[0] - bounds[0]
+        cy = cursor[1] - bounds[1]
+        if 0 <= cx < grabbed_width and 0 <= cy < grabbed_height:
+            scale_x = image.width / grabbed_width
+            scale_y = image.height / grabbed_height
+            _mark_cursor(image, round(cx * scale_x), round(cy * scale_y))
 
     try:
         SHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -196,13 +243,11 @@ def _save_screenshot(app: AppWindow, when: datetime) -> Path | None:
 def capture_shot(
     app: AppWindow | None = None, when: datetime | None = None
 ) -> ScreenShot | None:
-    """Take one picture of an app and remember its name and window title."""
-    if app is None:
-        app = current_window()
-    if app is None or not app.still_open:
-        return None
+    """Take one picture of the whole screen and remember the front app."""
     when = when or datetime.now()
-    path = _save_screenshot(app, when)
+    if app is not None and not app.still_open:
+        app = None
+    path = _save_screenshot(when)
     if path is None:
         return None
     return ScreenShot(app=app, path=path, when=when)
@@ -222,7 +267,7 @@ def capture_context(app: AppWindow | None, with_screenshot: bool = True) -> Scre
     """Collect the app in front, the other open apps and a screenshot."""
     when = datetime.now()
     shots: tuple[ScreenShot, ...] = ()
-    if app is not None and with_screenshot:
+    if with_screenshot:
         shot = capture_shot(app, when)
         if shot is not None:
             shots = (shot,)
@@ -266,19 +311,26 @@ def _shorten(value: str, limit: int) -> str:
 
 
 def _shot_description(shot: ScreenShot, index: int, total: int) -> str:
+    parts = ["the whole screen"]
     app = shot.app
     if app is not None:
         name = app.label or "an app"
         if app.process:
             name = f"{name} ({app.process})"
+        parts.append(f"{name} in front")
         title = _shorten(app.title, 60)
         if title:
-            name = f'{name}, window title "{title}"'
-    else:
-        name = "the screen"
+            parts.append(f'window title "{title}"')
+    name = ", ".join(parts)
     if total == 1:
-        return f"screenshot of {name} at {shot.when:%H:%M:%S}: {shot.path}"
-    return f"{index}) {shot.when:%H:%M:%S}, {name}: {shot.path}"
+        return (
+            f"screenshot of {name} at {shot.when:%H:%M:%S}, "
+            f"mouse cursor marked: {shot.path}"
+        )
+    return (
+        f"{index}) {shot.when:%H:%M:%S}, {name}, "
+        f"mouse cursor marked: {shot.path}"
+    )
 
 
 def build_context_prefix(context: ScreenContext | None) -> str:
@@ -306,7 +358,10 @@ def build_context_prefix(context: ScreenContext | None) -> str:
             and context.app.title == shot.app.title
         )
         if same_app:
-            parts.append(f"screenshot at {shot.when:%H:%M:%S}: {shot.path}")
+            parts.append(
+                f"screenshot of the whole screen at {shot.when:%H:%M:%S}, "
+                f"mouse cursor marked: {shot.path}"
+            )
         else:
             parts.append(_shot_description(shot, 1, 1))
     elif len(context.shots) > 1:

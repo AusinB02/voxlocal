@@ -1843,20 +1843,26 @@ class VoxLocalApp(ctk.CTk):
         own_window_in_front = app is None
         if app is None:
             app = self.watcher.latest()
-        if app is None or not app.still_open:
-            return None
+        if app is not None and not app.still_open:
+            app = None
         with_shot = bool(self.settings.auto_start_shot)
+        if app is None and not with_shot:
+            return None
         hidden_self = False
         hidden_dock = False
+        hidden_overlay = False
         if with_shot:
-            # Hide VoicePaste only when it covers the app. Re-showing it from
-            # behind the app could take the focus away from the AI chat.
+            # Hide VoxLocal only when it covers the screen. Re-showing it from
+            # behind an app could take the focus away from the AI chat.
             if own_window_in_front and self.winfo_viewable():
                 self.withdraw()
                 hidden_self = True
             if self.dock is not None:
                 self.dock.prepare_shot()
                 hidden_dock = True
+            if self.overlay is not None:
+                self.overlay.prepare_shot()
+                hidden_overlay = True
             self.update_idletasks()
             time.sleep(0.08)
         try:
@@ -1869,20 +1875,20 @@ class VoxLocalApp(ctk.CTk):
                 self.deiconify()
             if hidden_dock and self.dock is not None:
                 self.dock.after_shot()
+            if hidden_overlay and self.overlay is not None:
+                self.overlay.after_shot()
 
     def _take_shot(self) -> None:
-        """Take one picture of the app in front, without stopping the mic."""
+        """Take one picture of the whole screen, without stopping the mic."""
         if self.mode != "recording" or self._taking_shot:
             return
 
         app = current_window()
         own_window_in_front = app is None
-        if app is None or not app.still_open:
+        if app is None:
             app = self.watcher.latest()
-        if app is None or not app.still_open:
-            self.overlay.show_shot_notice("No app to capture")
-            self._show_recording_status("No app to capture")
-            return
+        if app is not None and not app.still_open:
+            app = None
 
         self._taking_shot = True
         hidden_self = False
@@ -1918,7 +1924,8 @@ class VoxLocalApp(ctk.CTk):
         self.overlay.set_shot_count(self._shot_count)
         self.overlay.show_shot_notice(f"Picture {self._shot_count} saved")
         self._show_recording_status(f"Picture {self._shot_count} saved")
-        logger.info("Saved picture of %s: %s", app.label, shot.path)
+        front = app.label if app is not None else "no app in front"
+        logger.info("Saved full screen picture (%s): %s", front, shot.path)
 
     def _show_recording_status(self, text: str) -> None:
         self._set_status(text, "recording")

@@ -44,6 +44,21 @@ class _POINT(ctypes.Structure):
 user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
 user32.GetCursorPos.restype = wt.BOOL
 
+CURSOR_SHOWING = 0x0001
+
+
+class _CURSORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("flags", wt.DWORD),
+        ("hCursor", wt.HANDLE),
+        ("ptScreenPos", _POINT),
+    ]
+
+
+user32.GetCursorInfo.argtypes = [ctypes.POINTER(_CURSORINFO)]
+user32.GetCursorInfo.restype = wt.BOOL
+
 
 class _RECT(ctypes.Structure):
     _fields_ = [
@@ -72,6 +87,8 @@ user32.EnumDisplayMonitors.argtypes = [
 user32.EnumDisplayMonitors.restype = wt.BOOL
 user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(_MONITORINFO)]
 user32.GetMonitorInfoW.restype = wt.BOOL
+user32.GetClipCursor.argtypes = [ctypes.POINTER(_RECT)]
+user32.GetClipCursor.restype = wt.BOOL
 
 try:
     user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -101,6 +118,7 @@ class ScreenShot:
     app: AppWindow | None
     path: Path
     when: datetime
+    cursor_marked: bool = True
 
 
 @dataclass(frozen=True)
@@ -130,6 +148,36 @@ def _cursor_position() -> tuple[int, int] | None:
     if not user32.GetCursorPos(ctypes.byref(point)):
         return None
     return int(point.x), int(point.y)
+
+
+def _cursor_clipped_tiny() -> bool:
+    """True when a game holds the cursor inside a tiny box."""
+    rect = _RECT()
+    if not user32.GetClipCursor(ctypes.byref(rect)):
+        return False
+    width = int(rect.right - rect.left)
+    height = int(rect.bottom - rect.top)
+    return width <= 8 or height <= 8
+
+
+def _cursor_state() -> tuple[tuple[int, int] | None, bool]:
+    """Mouse position in real pixels, and True when the cursor is visible.
+
+    Games that lock the mouse hide the system cursor or hold it in a tiny
+    box. Then the pointer is not on screen, so it must not be marked.
+    """
+    info = _CURSORINFO()
+    info.cbSize = ctypes.sizeof(_CURSORINFO)
+    if user32.GetCursorInfo(ctypes.byref(info)):
+        point: tuple[int, int] | None = (
+            int(info.ptScreenPos.x),
+            int(info.ptScreenPos.y),
+        )
+        showing = bool(info.flags & CURSOR_SHOWING) and bool(info.hCursor)
+        if showing and _cursor_clipped_tiny():
+            showing = False
+        return point, showing
+    return _cursor_position(), True
 
 
 def _monitor_rect_at(x: int, y: int) -> tuple[int, int, int, int] | None:
@@ -239,8 +287,11 @@ def _mark_cursor(image, x: int, y: int) -> None:
     draw.line(points + [points[0]], fill=(20, 20, 20), width=2)
 
 
-def _save_screenshot(when: datetime) -> Path | None:
-    """Save a small JPEG of the monitor with the mouse, mouse marked."""
+def _save_screenshot(when: datetime) -> tuple[Path, bool] | None:
+    """Save a small JPEG of the monitor with the mouse.
+
+    Returns the file path and True when the mouse was marked on it.
+    """
     try:
         from PIL import Image, ImageGrab
     except ImportError:
@@ -250,7 +301,7 @@ def _save_screenshot(when: datetime) -> Path | None:
     # Switch this thread to real pixels just for the picture.
     token = _physical_pixels()
     try:
-        cursor = _cursor_position()
+        cursor, cursor_visible = _cursor_state()
         bounds = None
         if cursor is not None:
             bounds = _monitor_rect_at(*cursor)
@@ -278,7 +329,8 @@ def _save_screenshot(when: datetime) -> Path | None:
     if image.mode != "RGB":
         image = image.convert("RGB")
 
-    if cursor is not None:
+    marked = False
+    if cursor is not None and cursor_visible:
         # Draw after the resize so the marker stays easy to see.
         cx = cursor[0] - bounds[0]
         cy = cursor[1] - bounds[1]
@@ -286,6 +338,7 @@ def _save_screenshot(when: datetime) -> Path | None:
             scale_x = image.width / grabbed_width
             scale_y = image.height / grabbed_height
             _mark_cursor(image, round(cx * scale_x), round(cy * scale_y))
+            marked = True
 
     try:
         SHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -297,7 +350,7 @@ def _save_screenshot(when: datetime) -> Path | None:
         logger.info("Could not save the screenshot: %s", exc)
         return None
     _prune_shots()
-    return path
+    return path, marked
 
 
 def capture_shot(
@@ -307,10 +360,11 @@ def capture_shot(
     when = when or datetime.now()
     if app is not None and not app.still_open:
         app = None
-    path = _save_screenshot(when)
-    if path is None:
+    saved = _save_screenshot(when)
+    if saved is None:
         return None
-    return ScreenShot(app=app, path=path, when=when)
+    path, cursor_marked = saved
+    return ScreenShot(app=app, path=path, when=when, cursor_marked=cursor_marked)
 
 
 def add_shot(context: ScreenContext | None, shot: ScreenShot) -> ScreenContext:
@@ -382,15 +436,10 @@ def _shot_description(shot: ScreenShot, index: int, total: int) -> str:
         if title:
             parts.append(f'window title "{title}"')
     name = ", ".join(parts)
+    note = ", mouse cursor marked" if shot.cursor_marked else ""
     if total == 1:
-        return (
-            f"screenshot of {name} at {shot.when:%H:%M:%S}, "
-            f"mouse cursor marked: {shot.path}"
-        )
-    return (
-        f"{index}) {shot.when:%H:%M:%S}, {name}, "
-        f"mouse cursor marked: {shot.path}"
-    )
+        return f"screenshot of {name} at {shot.when:%H:%M:%S}{note}: {shot.path}"
+    return f"{index}) {shot.when:%H:%M:%S}, {name}{note}: {shot.path}"
 
 
 def build_context_prefix(context: ScreenContext | None) -> str:
@@ -418,9 +467,10 @@ def build_context_prefix(context: ScreenContext | None) -> str:
             and context.app.title == shot.app.title
         )
         if same_app:
+            note = ", mouse cursor marked" if shot.cursor_marked else ""
             parts.append(
                 f"screenshot of the screen with the mouse at "
-                f"{shot.when:%H:%M:%S}, mouse cursor marked: {shot.path}"
+                f"{shot.when:%H:%M:%S}{note}: {shot.path}"
             )
         else:
             parts.append(_shot_description(shot, 1, 1))

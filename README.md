@@ -10,6 +10,13 @@ VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 Download the latest Windows build from the
 [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page.
 
+## What's new in 1.3.6
+
+- **No cursor marker when a game locks the mouse:** when a game hides or
+  locks your mouse cursor, the picture no longer draws the pointer and orange
+  ring. When your cursor is visible on screen, the picture marks it as before.
+  The context text only says the mouse is marked when it really is.
+
 ## What's new in 1.3.5
 
 - **The screen under your mouse:** screenshots now show only the monitor where
@@ -78,7 +85,8 @@ See the [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page for all
   open AI chat.
 - Can send with Enter or Ctrl+Enter, add the app name and window title as context, and
   take a picture of the screen while you talk (`Ctrl+Alt+S` by default). The
-  picture shows the monitor where your mouse is and marks the mouse position. You
+  picture shows the monitor where your mouse is and marks the mouse position when
+  your cursor is visible on screen (games that lock the mouse get no marker). You
   can add up to 100 pictures to one recording. The ChatGPT app always sends with
   Enter. Hotkeys can be changed in the app.
 - **Emotion tags (since 1.3.0):** each line of the pasted text starts with a tag such as

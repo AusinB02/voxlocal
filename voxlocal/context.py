@@ -44,6 +44,35 @@ class _POINT(ctypes.Structure):
 user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
 user32.GetCursorPos.restype = wt.BOOL
 
+
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", wt.LONG),
+        ("top", wt.LONG),
+        ("right", wt.LONG),
+        ("bottom", wt.LONG),
+    ]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", _RECT),
+        ("rcWork", _RECT),
+        ("dwFlags", wt.DWORD),
+    ]
+
+
+_MONITORENUMPROC = ctypes.WINFUNCTYPE(
+    wt.BOOL, wt.HANDLE, wt.HANDLE, ctypes.POINTER(_RECT), wt.LPARAM
+)
+user32.EnumDisplayMonitors.argtypes = [
+    wt.HANDLE, ctypes.POINTER(_RECT), _MONITORENUMPROC, wt.LPARAM
+]
+user32.EnumDisplayMonitors.restype = wt.BOOL
+user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(_MONITORINFO)]
+user32.GetMonitorInfoW.restype = wt.BOOL
+
 try:
     user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
     user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
@@ -101,6 +130,34 @@ def _cursor_position() -> tuple[int, int] | None:
     if not user32.GetCursorPos(ctypes.byref(point)):
         return None
     return int(point.x), int(point.y)
+
+
+def _monitor_rect_at(x: int, y: int) -> tuple[int, int, int, int] | None:
+    """Left, top, right, bottom of the monitor that holds this point."""
+    found: list[tuple[int, int, int, int]] = []
+
+    def collect(handle, _hdc, _lprect, _data):
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+            rect = info.rcMonitor
+            if rect.left <= x < rect.right and rect.top <= y < rect.bottom:
+                found.append(
+                    (
+                        int(rect.left),
+                        int(rect.top),
+                        int(rect.right),
+                        int(rect.bottom),
+                    )
+                )
+                return False
+        return True
+
+    try:
+        user32.EnumDisplayMonitors(None, None, _MONITORENUMPROC(collect), 0)
+    except Exception:
+        return None
+    return found[0] if found else None
 
 
 def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -183,7 +240,7 @@ def _mark_cursor(image, x: int, y: int) -> None:
 
 
 def _save_screenshot(when: datetime) -> Path | None:
-    """Save a small JPEG of the whole desktop, with the mouse marked."""
+    """Save a small JPEG of the monitor with the mouse, mouse marked."""
     try:
         from PIL import Image, ImageGrab
     except ImportError:
@@ -193,8 +250,12 @@ def _save_screenshot(when: datetime) -> Path | None:
     # Switch this thread to real pixels just for the picture.
     token = _physical_pixels()
     try:
-        bounds = _virtual_rect()
         cursor = _cursor_position()
+        bounds = None
+        if cursor is not None:
+            bounds = _monitor_rect_at(*cursor)
+        if bounds is None:
+            bounds = _virtual_rect()
         try:
             image = ImageGrab.grab(bbox=bounds, all_screens=True)
         except Exception as exc:
@@ -218,8 +279,7 @@ def _save_screenshot(when: datetime) -> Path | None:
         image = image.convert("RGB")
 
     if cursor is not None:
-        # Draw after the resize so the marker stays easy to see on wide
-        # multi-monitor pictures.
+        # Draw after the resize so the marker stays easy to see.
         cx = cursor[0] - bounds[0]
         cy = cursor[1] - bounds[1]
         if 0 <= cx < grabbed_width and 0 <= cy < grabbed_height:
@@ -243,7 +303,7 @@ def _save_screenshot(when: datetime) -> Path | None:
 def capture_shot(
     app: AppWindow | None = None, when: datetime | None = None
 ) -> ScreenShot | None:
-    """Take one picture of the whole screen and remember the front app."""
+    """Take one picture of the monitor with the mouse, plus the front app."""
     when = when or datetime.now()
     if app is not None and not app.still_open:
         app = None
@@ -311,7 +371,7 @@ def _shorten(value: str, limit: int) -> str:
 
 
 def _shot_description(shot: ScreenShot, index: int, total: int) -> str:
-    parts = ["the whole screen"]
+    parts = ["the screen with the mouse"]
     app = shot.app
     if app is not None:
         name = app.label or "an app"
@@ -359,8 +419,8 @@ def build_context_prefix(context: ScreenContext | None) -> str:
         )
         if same_app:
             parts.append(
-                f"screenshot of the whole screen at {shot.when:%H:%M:%S}, "
-                f"mouse cursor marked: {shot.path}"
+                f"screenshot of the screen with the mouse at "
+                f"{shot.when:%H:%M:%S}, mouse cursor marked: {shot.path}"
             )
         else:
             parts.append(_shot_description(shot, 1, 1))

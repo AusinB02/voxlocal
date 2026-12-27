@@ -10,6 +10,13 @@ VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 Download the latest Windows build from the
 [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page.
 
+## What's new in 1.3.5
+
+- **The screen under your mouse:** screenshots now show only the monitor where
+  your mouse is, not all monitors together. The picture keeps the full size of that
+  monitor, so text is easier to read. The mouse is still marked with a white
+  pointer and an orange ring.
+
 ## What's new in 1.3.4
 
 - **Whole screen screenshots:** every picture now shows the whole desktop across all
@@ -70,10 +77,10 @@ See the [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page for all
   VoxLocal transcribes your speech on your PC with Whisper and pastes the text into the
   open AI chat.
 - Can send with Enter or Ctrl+Enter, add the app name and window title as context, and
-  take a picture of the whole screen while you talk (`Ctrl+Alt+S` by default). The
-  picture covers all monitors and marks where your mouse is. You can add up to 100
-  pictures to one recording. The ChatGPT app always sends with Enter. Hotkeys can be
-  changed in the app.
+  take a picture of the screen while you talk (`Ctrl+Alt+S` by default). The
+  picture shows the monitor where your mouse is and marks the mouse position. You
+  can add up to 100 pictures to one recording. The ChatGPT app always sends with
+  Enter. Hotkeys can be changed in the app.
 - **Emotion tags (since 1.3.0):** each line of the pasted text starts with a tag such as
   `[calm]`, `[angry]` or `[questioning]`, so your AI can tell how you said it.
 - Floating mic button and a phone remote on your local network. The iPhone app can send

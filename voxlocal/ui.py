@@ -1879,7 +1879,7 @@ class VoxLocalApp(ctk.CTk):
                 self.overlay.after_shot()
 
     def _take_shot(self) -> None:
-        """Take one picture of the whole screen, without stopping the mic."""
+        """Take one picture of the monitor with the mouse, without stopping the mic."""
         if self.mode != "recording" or self._taking_shot:
             return
 
@@ -1925,7 +1925,7 @@ class VoxLocalApp(ctk.CTk):
         self.overlay.show_shot_notice(f"Picture {self._shot_count} saved")
         self._show_recording_status(f"Picture {self._shot_count} saved")
         front = app.label if app is not None else "no app in front"
-        logger.info("Saved full screen picture (%s): %s", front, shot.path)
+        logger.info("Saved mouse monitor picture (%s): %s", front, shot.path)
 
     def _show_recording_status(self, text: str) -> None:
         self._set_status(text, "recording")

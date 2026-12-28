@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import numpy as np
 import sounddevice as sd
 
+from . import audio
+
 logger = logging.getLogger(__name__)
 
 TARGET_RATE = 16000
@@ -42,20 +44,9 @@ _STALE_HINTS = (
     "unanticipated host error",
     "not found",
 )
-_PORTAUDIO_LOCK = threading.Lock()
-
-
 def _is_stale_device_error(text: str) -> bool:
     low = str(text).lower()
     return any(hint in low for hint in _STALE_HINTS)
-
-
-def _close_stream(stream) -> None:
-    try:
-        stream.stop()
-        stream.close()
-    except Exception:
-        pass
 
 
 def read_wav(path: str) -> tuple[np.ndarray, float]:
@@ -107,6 +98,7 @@ class Recorder:
         self._rate = TARGET_RATE
         self._out_stream = None
         self._out_stop: threading.Event | None = None
+        self._out_done: threading.Event | None = None
         self._lock = threading.Lock()
         self._session = 0
         self._wall_start = 0.0
@@ -147,12 +139,24 @@ class Recorder:
 
         return callback
 
-    def _close_in_background(self, stream) -> threading.Event:
-        """Close a stream on a worker thread and return its done event."""
+    def _close_in_background(
+        self, stream, kind: str = "microphone"
+    ) -> threading.Event:
+        """Close a stream on a worker thread and return its done event.
+
+        Closing can hang for many seconds on Bluetooth headsets, so it never
+        runs on the UI thread. Every stream is closed at most once, by one
+        thread, under the shared audio lock.
+        """
         closed = threading.Event()
 
         def close_stream() -> None:
-            _close_stream(stream)
+            logger.debug(
+                "Closing %s stream %s on a worker thread.",
+                kind,
+                audio.stream_id(stream),
+            )
+            audio.close_stream(kind, stream)
             closed.set()
 
         threading.Thread(
@@ -162,12 +166,13 @@ class Recorder:
 
     def _device_label(self, device) -> str:
         try:
-            info = (
-                sd.query_devices(device)
-                if device is not None
-                else sd.query_devices(kind="input")
-            )
-            api = sd.query_hostapis(info["hostapi"])["name"]
+            with audio.PORTAUDIO_LOCK:
+                info = (
+                    sd.query_devices(device)
+                    if device is not None
+                    else sd.query_devices(kind="input")
+                )
+                api = sd.query_hostapis(info["hostapi"])["name"]
             return f"{api}: {info['name']}"
         except Exception:
             return "microphone"
@@ -179,6 +184,10 @@ class Recorder:
         path browsers and AI apps use. This runs for every open, because
         PortAudio renumbers its devices when a Bluetooth headset changes mode.
         """
+        with audio.PORTAUDIO_LOCK:
+            return self._resolve_input_locked()
+
+    def _resolve_input_locked(self) -> list[tuple[int | None, int, str]]:
         try:
             default = sd.query_devices(kind="input")
         except Exception as exc:
@@ -215,21 +224,40 @@ class Recorder:
         candidates.append((None, default_rate, default_name))
         return candidates
 
-    @staticmethod
-    def _refresh_audio() -> None:
-        """Let PortAudio read the Windows device list again after a change."""
-        with _PORTAUDIO_LOCK:
+    def _refresh_audio(self) -> bool:
+        """Let PortAudio read the Windows device list again after a change.
+
+        PortAudio must not be shut down while a stream is open. Stop the
+        keep-alive output first, and skip the refresh while another stream
+        (for example the speaking voice) is still in use.
+        """
+        self._stop_silent_playback(wait=1.5)
+        with audio.PORTAUDIO_LOCK:
+            busy = audio.describe_open()
+            if busy:
+                logger.info(
+                    "Not refreshing audio devices while streams are open: %s",
+                    busy,
+                )
+                return False
+            logger.info("Refreshing the PortAudio device list.")
             try:
                 sd._terminate()
-            except Exception:
-                pass
-            for _ in range(2):
+            except Exception as exc:
+                logger.warning("Could not stop PortAudio for the refresh: %s", exc)
+            for attempt in (1, 2):
                 try:
                     sd._initialize()
-                    return
-                except Exception:
-                    continue
+                    logger.info(
+                        "PortAudio device list refreshed (attempt %d).", attempt
+                    )
+                    return True
+                except Exception as exc:
+                    logger.warning(
+                        "PortAudio refresh attempt %d failed: %s", attempt, exc
+                    )
             logger.warning("Could not refresh the audio device list.")
+            return False
 
     def _open_verified(
         self,
@@ -256,18 +284,20 @@ class Recorder:
             }
             stream = None
             try:
-                stream = sd.InputStream(
-                    device=device,
-                    samplerate=rate,
-                    channels=channels,
-                    dtype="float32",
-                    callback=self._make_callback(sink, state),
-                    blocksize=0,
-                )
-                stream.start()
+                with audio.PORTAUDIO_LOCK:
+                    stream = sd.InputStream(
+                        device=device,
+                        samplerate=rate,
+                        channels=channels,
+                        dtype="float32",
+                        callback=self._make_callback(sink, state),
+                        blocksize=0,
+                    )
+                    stream.start()
+                    audio.note_open("microphone", stream)
             except Exception as exc:
                 if stream is not None:
-                    self._close_in_background(stream)
+                    self._close_in_background(stream, "microphone (failed start)")
                 raise RecorderError(str(exc)) from exc
             started = time.monotonic()
             ready = state["ready"].wait(FIRST_AUDIO_TIMEOUT + CHECK_MAX_SECONDS)
@@ -312,12 +342,13 @@ class Recorder:
         for device, rate, name in self._resolve_input():
             for channels in (1, 2):
                 try:
-                    sd.check_input_settings(
-                        device=device,
-                        samplerate=rate,
-                        channels=channels,
-                        dtype="float32",
-                    )
+                    with audio.PORTAUDIO_LOCK:
+                        sd.check_input_settings(
+                            device=device,
+                            samplerate=rate,
+                            channels=channels,
+                            dtype="float32",
+                        )
                 except Exception as exc:
                     errors.append(str(exc))
                     continue
@@ -353,62 +384,80 @@ class Recorder:
         On Windows the AirPods hands-free link stops sending microphone audio
         after a few seconds unless something also plays to the AirPods. A
         silent output stream keeps the link open for the whole recording.
+
+        One thread owns this output stream from start to finish: it writes
+        the silence, then stops and closes the stream itself. PortAudio must
+        never close a stream while another thread is inside write() on it;
+        that race crashed the app inside the audio library.
         """
         self._stop_silent_playback()
-        try:
-            device = sd.query_devices(kind="output")
-            rate = int(round(float(device["default_samplerate"]))) or 48000
-            name = str(device["name"])
-        except Exception as exc:
-            logger.info("Silent playback not started: %s", exc)
-            return
-        stream = None
-        try:
-            stream = sd.OutputStream(
-                samplerate=rate, channels=1, dtype="float32", latency="high"
-            )
-            stream.start()
-        except Exception as exc:
-            if stream is not None:
-                _close_stream(stream)
-            logger.info("Silent playback not started: %s", exc)
-            return
+        with audio.PORTAUDIO_LOCK:
+            try:
+                device = sd.query_devices(kind="output")
+                rate = int(round(float(device["default_samplerate"]))) or 48000
+                name = str(device["name"])
+            except Exception as exc:
+                logger.info("Silent playback not started: %s", exc)
+                return
+            stream = None
+            try:
+                stream = sd.OutputStream(
+                    samplerate=rate, channels=1, dtype="float32", latency="high"
+                )
+                stream.start()
+                audio.note_open("keep-alive playback", stream)
+            except Exception as exc:
+                if stream is not None:
+                    audio.close_stream("keep-alive playback (failed start)", stream)
+                logger.info("Silent playback not started: %s", exc)
+                return
         stop = threading.Event()
-        with self._lock:
-            self._out_stream = stream
-            self._out_stop = stop
+        done = threading.Event()
         block = max(1, int(rate * 0.05))
         silence = np.zeros((block, 1), dtype=np.float32)
 
         def feed() -> None:
+            reason = "stopped"
             try:
                 while not stop.is_set():
                     stream.write(silence)
-            except Exception:
-                pass
+            except Exception as exc:
+                reason = f"write failed: {exc}"
+            finally:
+                audio.close_stream("keep-alive playback", stream)
+                done.set()
+                logger.debug(
+                    "Silent playback stream %s closed (%s).",
+                    audio.stream_id(stream),
+                    reason,
+                )
 
+        with self._lock:
+            self._out_stream = stream
+            self._out_stop = stop
+            self._out_done = done
         threading.Thread(target=feed, daemon=True, name="VoxLocal-MicKeepAlive").start()
         logger.info("Silent playback on [%s, %d Hz] to keep the mic link open.", name, rate)
 
-    def _stop_silent_playback(self) -> None:
+    def _stop_silent_playback(self, wait: float = 0.0) -> None:
+        """Ask the keep-alive thread to close its own output stream.
+
+        The keep-alive thread owns the stream: it closes it right after the
+        current write returns (about 50 ms). wait lets the caller give it a
+        moment to finish, so no stream is left open.
+        """
         with self._lock:
             stream, self._out_stream = self._out_stream, None
             stop, self._out_stop = self._out_stop, None
-        if stop is not None:
-            stop.set()
-        if stream is None:
+            done, self._out_done = self._out_done, None
+        if stream is None or stop is None:
             return
-
-        def close_output() -> None:
-            try:
-                stream.abort()
-            except Exception:
-                pass
-            _close_stream(stream)
-
-        threading.Thread(
-            target=close_output, daemon=True, name="VoxLocal-MicClose"
-        ).start()
+        stop.set()
+        if wait > 0 and done is not None and not done.wait(wait):
+            logger.warning(
+                "Silent playback stream %s is slow to close; it closes in the background.",
+                audio.stream_id(stream),
+            )
 
     def start(self) -> None:
         self.cancel()
@@ -507,7 +556,10 @@ class Recorder:
                 self._channels = channels
                 self.device_name = name
         if stale is not None:
-            self._close_in_background(stale)
+            self._close_in_background(stale, "microphone (stale)")
+        else:
+            # A device refresh stops the keep-alive output; start it again.
+            self._start_silent_playback()
 
     def stop(self) -> Recording:
         with self._lock:
@@ -517,7 +569,7 @@ class Recorder:
             self._session += 1
         if stream is None or sink is None:
             raise RecorderError("The microphone is not recording.")
-        self._stop_silent_playback()
+        self._stop_silent_playback(wait=0.5)
         wall = time.monotonic() - self._wall_start if self._wall_start else 0.0
         self.started_at = 0.0
         self.level = 0.0
@@ -575,7 +627,7 @@ class Recorder:
             self._sink = None
             self._state = None
             self._session += 1
-        self._stop_silent_playback()
+        self._stop_silent_playback(wait=0.3)
         self.started_at = 0.0
         self.level = 0.0
         if stream is not None:

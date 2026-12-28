@@ -10,6 +10,29 @@ VoicePaste 2.0 (speech to text) and Local Voice (text to speech), into one app.
 Download the latest Windows build from the
 [Releases](https://codeberg.org/FazeBuns/voxlocal/releases) page.
 
+## What's new in 1.3.7
+
+- **Crash fix at the end of a recording:** the app could crash right after you
+  stopped talking. Windows event logs show 3 crashes in 2 weeks inside the audio
+  library (`libportaudio64bit.dll`), all within a second of "Recorded ...s".
+  The cause: one thread closed or aborted an audio stream while another thread
+  was still writing to it. Now each audio stream has one owner that closes it.
+  The voice "Stop" no longer aborts the playback stream from another thread.
+  The audio device list is only refreshed when no stream is open.
+- **Deep logging for crashes:** VoxLocal now keeps three files in
+  `%APPDATA%\VoxLocal`:
+  - `voxlocal.log` has every detail at DEBUG level, with thread names, audio
+    stream open/close events, HTTP bridge requests and a heartbeat every minute
+    (memory use, thread list, recording and speech state). It rotates at 8 MB
+    and keeps 6 old files.
+  - `voxlocal-crash.log` gets the stack of every thread when the app crashes,
+    including native crashes in the audio library.
+  - `voxlocal-stacks.log` gets a stack of every thread every 5 minutes, so you
+    can see what the app was doing before a crash.
+- **Unhandled errors are logged:** errors in the main thread, in worker threads
+  and in background callbacks now go to the log and the crash file instead of
+  disappearing.
+
 ## What's new in 1.3.6
 
 - **No cursor marker when a game locks the mouse:** when a game hides or

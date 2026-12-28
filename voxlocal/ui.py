@@ -14,6 +14,7 @@ from pathlib import Path
 import customtkinter as ctk
 import numpy as np
 
+from . import audio, diagnostics
 from .bridge import start_servers
 from .close_dialog import CloseDialog
 from .config import (
@@ -92,7 +93,8 @@ def current_mic_name() -> str:
     try:
         import sounddevice as sd
 
-        return str(sd.query_devices(kind="input")["name"])
+        with audio.PORTAUDIO_LOCK:
+            return str(sd.query_devices(kind="input")["name"])
     except Exception:
         return "No microphone"
 
@@ -1782,6 +1784,9 @@ class VoxLocalApp(ctk.CTk):
             self._hide_overlay_later(2600)
             return
 
+        logger.info(
+            "Recording started (mic: %s)", self.recorder.device_name or "unknown"
+        )
         self.mode = "recording"
         if self._status_job is not None:
             try:
@@ -1994,6 +1999,9 @@ class VoxLocalApp(ctk.CTk):
     def _stop_recording(self) -> None:
         if self.mode != "recording":
             return
+        logger.info(
+            "Stop requested after %.1fs of recording", self.recorder.elapsed
+        )
         # The picture key belongs to VoicePaste only while the mic is on.
         if self._hotkey is not None:
             self._hotkey.set_shot_enabled(False)
@@ -2045,12 +2053,17 @@ class VoxLocalApp(ctk.CTk):
         screen_context: ScreenContext | None,
     ) -> None:
         """Runs on a worker thread: close the mic, then transcribe."""
+        logger.debug("Capture worker: stopping the recorder")
         try:
             recording = self.recorder.stop()
         except Exception as exc:
             logger.warning("Recording did not finish: %s", exc)
             self.events.put(("done", ("", None, str(exc))))
             return
+        logger.debug(
+            "Capture worker: recorder stopped (%.1fs); starting transcription",
+            recording.duration,
+        )
         self._process_recording(recording, target, screen_context)
 
     def _process_recording(
@@ -2991,9 +3004,27 @@ class VoxLocalApp(ctk.CTk):
 
         self.after(180, self._poll_tts)
 
+    def health_summary(self) -> str:
+        """One line about the app state for the minute heartbeat in the log."""
+        mode = getattr(self, "mode", "?")
+        try:
+            elapsed = self.recorder.elapsed
+        except Exception:
+            elapsed = 0.0
+        try:
+            snap = self.tts.snapshot()
+            return (
+                f"mode={mode} mic={elapsed:.1f}s tts_engine={snap.get('engine_state')} "
+                f"speaking={snap.get('now_playing') is not None} "
+                f"speech_stream_open={self.tts.playback_active()}"
+            )
+        except Exception as exc:
+            return f"mode={mode} mic={elapsed:.1f}s tts=unreadable ({exc})"
+
     # -------------------------------------------------------------------- quit
     def report_callback_exception(self, exc, value, tb) -> None:
         logger.error("UI callback failed", exc_info=(exc, value, tb))
+        diagnostics.note(f"Tk callback error: {exc.__name__}: {value}")
 
     def _on_close(self) -> None:
         """The X button and Alt+F4 ask first: close fully or go to the tray."""
@@ -3126,6 +3157,8 @@ class VoxLocalApp(ctk.CTk):
             self.tray.stop()
         except Exception:
             pass
+        logger.info("Shutdown steps are done; closing the window")
+        diagnostics.note("Shutdown steps are done; closing the window")
         self.destroy()
 
 

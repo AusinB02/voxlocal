@@ -23,6 +23,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import audio
 from .config import (
     KOKORO_MODEL_FILE,
     KOKORO_VOICES_FILE,
@@ -282,6 +283,11 @@ class TTSService:
         with self._lock:
             return self._engine_state == "ready"
 
+    def playback_active(self) -> bool:
+        """True while a speech output stream is open."""
+        with self._stream_lock:
+            return self._stream is not None
+
     def brief(self) -> dict:
         with self._lock:
             return {
@@ -414,10 +420,13 @@ class TTSService:
         with self._stream_lock:
             stream = self._stream
         if stream is not None:
-            try:
-                stream.abort()
-            except Exception:
-                pass
+            # The playback thread owns the stream and aborts it itself as soon
+            # as the current block returns. Calling abort() from here, on
+            # another thread, raced with its write() and crashed PortAudio.
+            logger.debug(
+                "Speech stop requested; the playback thread will stop stream %s.",
+                audio.stream_id(stream),
+            )
 
     def clear_history(self) -> None:
         with self._lock:
@@ -466,15 +475,24 @@ class TTSService:
         stream = None
         result = "error"
         try:
-            stream = sd.OutputStream(
-                samplerate=sample_rate,
-                channels=1,
-                dtype="float32",
-                latency="low",
+            with audio.PORTAUDIO_LOCK:
+                stream = sd.OutputStream(
+                    samplerate=sample_rate,
+                    channels=1,
+                    dtype="float32",
+                    latency="low",
+                )
+                with self._stream_lock:
+                    self._stream = stream
+                stream.start()
+                audio.note_open("speech output", stream)
+            logger.debug(
+                "Speech output open: stream %s, %d samples at %d Hz, job %s.",
+                audio.stream_id(stream),
+                len(samples),
+                sample_rate,
+                job.get("id"),
             )
-            with self._stream_lock:
-                self._stream = stream
-            stream.start()
             for start in range(0, len(samples), block):
                 if stop_evt.is_set() or job["gen"] != self._gen:
                     result = "stopped"
@@ -499,15 +517,20 @@ class TTSService:
                 if self._stream is stream:
                     self._stream = None
             if stream is not None:
-                if result != "done":
-                    try:
-                        stream.abort()
-                    except Exception:
-                        pass
-                try:
-                    stream.close()
-                except Exception:
-                    pass
+                # Only the playback thread touches the stream: abort, close and
+                # cleanup all happen here, never from stop() on another thread.
+                with audio.PORTAUDIO_LOCK:
+                    if result != "done":
+                        try:
+                            stream.abort()
+                        except Exception as exc:
+                            logger.debug("Could not abort speech stream: %s", exc)
+                audio.close_stream("speech output", stream)
+                logger.debug(
+                    "Speech output closed: stream %s (%s).",
+                    audio.stream_id(stream),
+                    result,
+                )
 
     def _worker_loop(self) -> None:
         while not self._closed:
@@ -567,6 +590,13 @@ class TTSService:
             )
             job_volume = (
                 clamp_volume(job["volume"]) if job["volume"] is not None else 1.0
+            )
+            logger.debug(
+                "Speaking chunk (%d chars, voice %s, speed %.2f, job %s).",
+                len(chunk),
+                voice,
+                speed,
+                job.get("id"),
             )
             try:
                 samples, sample_rate = self._create(chunk, voice, speed)

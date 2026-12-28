@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import sys
 
 
@@ -31,19 +32,16 @@ def _show_running_instance() -> bool:
 
 
 def main() -> int:
+    from voxlocal import __version__, diagnostics
     from voxlocal.config import LOG_PATH, ensure_app_dir
 
     ensure_app_dir()
-    handlers: list[logging.Handler] = [logging.FileHandler(LOG_PATH, encoding="utf-8")]
-    if sys.stderr is not None:
-        handlers.append(logging.StreamHandler())
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        handlers=handlers,
-    )
+    diagnostics.setup_logging(LOG_PATH.parent, __version__)
+    logger = logging.getLogger("voxlocal.main")
+    logger.info("VoxLocal %s is starting (pid %d)", __version__, os.getpid())
 
     if not _single_instance():
+        logger.info("Another VoxLocal is already open; asking it to show its window")
         if not _show_running_instance():
             ctypes.windll.user32.MessageBoxW(
                 None,
@@ -54,10 +52,17 @@ def main() -> int:
             )
         return 0
 
-    from voxlocal.ui import VoxLocalApp
+    try:
+        from voxlocal.ui import VoxLocalApp
 
-    app = VoxLocalApp()
-    app.mainloop()
+        app = VoxLocalApp()
+        diagnostics.start_watchdog(getattr(app, "health_summary", None))
+        logger.info("Main window is ready; entering the main loop")
+        app.mainloop()
+    except BaseException:
+        logger.exception("VoxLocal stopped with an error")
+        raise
+    logger.info("Main loop ended normally")
     return 0
 
 
